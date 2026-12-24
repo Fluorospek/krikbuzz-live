@@ -3,6 +3,7 @@ import { env } from '../config/env';
 
 export const pool = new Pool({
     connectionString: env.DATABASE_URL,
+    ssl: env.DATABASE_SSL === 'true' ? { rejectUnauthorized: false } : undefined,
     max: 20,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 5_000,

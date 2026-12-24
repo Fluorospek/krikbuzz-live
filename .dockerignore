@@ -1,0 +1,12 @@
+.git
+.gitignore
+docker-compose.yml
+.env
+.env.*
+server/.env
+server/node_modules
+server/dist
+*.log
+README.md
+ARCHITECTURE.md
+TODO.md
