@@ -3,11 +3,24 @@ import { app } from './app';
 import { env } from './config/env';
 import { pool } from './db/pool';
 import { redis } from './db/redis';
+import { runMigrations } from './db/migrate';
+import { seedAdmin } from './db/seed';
 
 const server = http.createServer(app);
 
-server.listen(env.PORT, () => {
-    console.log(`Krikbuzz Live server running on port ${env.PORT} (${env.NODE_ENV})`);
+async function bootstrap(): Promise<void> {
+    await runMigrations();
+    await seedAdmin();
+
+    server.listen(env.PORT, () => {
+        console.log(`Krikbuzz Live server running on port ${env.PORT} (${env.NODE_ENV})`);
+    });
+}
+
+bootstrap().catch(async (err) => {
+    console.error('Failed to start server:', err);
+    await Promise.allSettled([pool.end(), redis.quit()]);
+    process.exit(1);
 });
 
 async function shutdown(signal: string): Promise<void> {
