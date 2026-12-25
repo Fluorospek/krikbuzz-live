@@ -4,13 +4,14 @@ import { env } from './config/env';
 import { pool } from './db/pool';
 import { redis } from './db/redis';
 import { runMigrations } from './db/migrate';
-import { seedAdmin } from './db/seed';
+import { seedAdmin, seedDemoMatch } from './db/seed';
 
 const server = http.createServer(app);
 
 async function bootstrap(): Promise<void> {
     await runMigrations();
     await seedAdmin();
+    await seedDemoMatch();
 
     server.listen(env.PORT, '0.0.0.0', () => {
         console.log(`Krikbuzz Live server running on port ${env.PORT} (${env.NODE_ENV})`);
