@@ -140,6 +140,7 @@ export interface MatchMeta {
     targetRuns: number | null;
     resultText: string | null;
     lastSeq: number;
+    updatedAt?: string;
 }
 
 export interface MatchScoreboard {

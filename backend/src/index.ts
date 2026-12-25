@@ -5,6 +5,7 @@ import { pool } from './db/pool';
 import { redis } from './db/redis';
 import { runMigrations } from './db/migrate';
 import { seedAdmin, seedDemoMatch } from './db/seed';
+import { startDemoSimulator, stopDemoSimulator } from './modules/cricket/simulator.service';
 
 const server = http.createServer(app);
 
@@ -15,6 +16,7 @@ async function bootstrap(): Promise<void> {
 
     server.listen(env.PORT, '0.0.0.0', () => {
         console.log(`Krikbuzz Live server running on port ${env.PORT} (${env.NODE_ENV})`);
+        startDemoSimulator();
     });
 }
 
@@ -26,6 +28,7 @@ bootstrap().catch(async (err) => {
 
 async function shutdown(signal: string): Promise<void> {
     console.log(`${signal} received. Shutting down gracefully...`);
+    stopDemoSimulator();
     server.close(async () => {
         try {
             await Promise.all([pool.end(), redis.quit()]);

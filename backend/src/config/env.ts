@@ -12,7 +12,10 @@ const envSchema = z.object({
     ADMIN_EMAIL: z.string().trim().email().default('admin@krikbuzz.com'),
     ADMIN_PASSWORD: z.string().min(8, 'ADMIN_PASSWORD must be at least 8 characters'),
     ADMIN_NAME: z.string().trim().min(1).default('Krikbuzz Admin'),
-    CORS_ORIGIN: z.string().default('*')
+    CORS_ORIGIN: z.string().default('*'),
+    SIMULATOR_ENABLED: z.enum(['true', 'false']).default('true'),
+    SIMULATOR_INTERVAL_MS: z.coerce.number().int().min(500).max(10_000).default(2800),
+    SIMULATOR_RESET_PAUSE_MS: z.coerce.number().int().min(1000).max(60_000).default(6000),
 });
 
 const parsed = envSchema.safeParse(process.env);

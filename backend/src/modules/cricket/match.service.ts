@@ -30,6 +30,7 @@ interface MatchRow {
     target_runs: number | null;
     result_text: string | null;
     last_seq: number;
+    updated_at: Date;
 }
 
 interface BallRow {
@@ -102,6 +103,7 @@ function mapMatchRow(row: MatchRow): MatchMeta {
         targetRuns: row.target_runs,
         resultText: row.result_text,
         lastSeq: row.last_seq,
+        updatedAt: row.updated_at.toISOString(),
     };
 }
 
