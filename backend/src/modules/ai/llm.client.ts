@@ -13,6 +13,8 @@ export interface LlmGenerateOptions {
     jsonMode?: boolean;
     /** Used for safety classifiers so Gemini returns a JSON verdict instead of blocking */
     allowUnsafeInput?: boolean;
+    /** Background tasks (e.g. live ball commentary) back off harder so critical requests (e.g. moderation) keep LLM quota */
+    priority?: 'critical' | 'background';
 }
 
 export interface LlmTextResult {
@@ -48,22 +50,31 @@ class LlmHttpError extends Error {
         public readonly provider: ConcreteLlmProvider,
         public readonly status: number,
         message: string,
-        public readonly retryAfterMs: number | null = null
+        public readonly retryAfterMs: number | null = null,
+        public readonly isDailyQuota: boolean = false
     ) {
         super(message);
         this.name = 'LlmHttpError';
     }
 }
 
-const DEFAULT_RATE_LIMIT_COOLDOWN_MS = 60_000;
-const MIN_RATE_LIMIT_COOLDOWN_MS = 15_000;
+const DEFAULT_RATE_LIMIT_COOLDOWN_MS = 30_000;
+const MIN_RATE_LIMIT_COOLDOWN_MS = 10_000;
 const MAX_RATE_LIMIT_COOLDOWN_MS = 30 * 60_000;
+const DAILY_QUOTA_THRESHOLD_MS = 2 * 60_000;
 const CONFIG_ERROR_COOLDOWN_MS = 10 * 60_000;
-const TRANSIENT_ERROR_COOLDOWN_MS = 30_000;
+const BACKGROUND_TRANSIENT_COOLDOWN_MS = 15_000;
 
-const providerCooldownUntil: Record<ConcreteLlmProvider, number> = {
-    groq: 0,
-    gemini: 0,
+interface ProviderCooldownState {
+    /** Blocks both critical and background calls (daily quota exhaustion or 401/403/404) */
+    hardUntil: number;
+    /** Blocks background calls and deprioritizes for critical calls (short RPM 429 or transient errors) */
+    softUntil: number;
+}
+
+const providerCooldown: Record<ConcreteLlmProvider, ProviderCooldownState> = {
+    groq: { hardUntil: 0, softUntil: 0 },
+    gemini: { hardUntil: 0, softUntil: 0 },
 };
 
 function parseDurationMs(raw: string | null | undefined): number | null {
@@ -98,7 +109,10 @@ function parseDurationMs(raw: string | null | undefined): number | null {
 }
 
 function extractRetryAfterMs(headers: Headers, errBody: string): number | null {
-    const bodyMatch = errBody.match(/try again in\s+([0-9hms.]+)/i);
+    // Groq ("Please try again in 14m24s.") and Gemini ("retryDelay": "37s")
+    const bodyMatch =
+        errBody.match(/try again in\s+([0-9hms.]+)/i) ??
+        errBody.match(/"retryDelay"\s*:\s*"([0-9hms.]+)"/i);
     const fromBody = parseDurationMs(bodyMatch?.[1]);
     if (fromBody !== null) return fromBody;
 
@@ -108,8 +122,25 @@ function extractRetryAfterMs(headers: Headers, errBody: string): number | null {
     return parseDurationMs(headers.get('x-ratelimit-reset-requests'));
 }
 
+function isDailyQuotaBody(errBody: string): boolean {
+    return /per\s*day|requestsperday|\brpd\b|daily/i.test(errBody);
+}
+
+function isHardCooledDown(provider: ConcreteLlmProvider, now: number): boolean {
+    return providerCooldown[provider].hardUntil > now;
+}
+
+function isAnyCooledDown(provider: ConcreteLlmProvider, now: number): boolean {
+    const state = providerCooldown[provider];
+    return state.hardUntil > now || state.softUntil > now;
+}
+
 function recordProviderFailure(provider: ConcreteLlmProvider, err: unknown): void {
-    let cooldownMs = TRANSIENT_ERROR_COOLDOWN_MS;
+    const state = providerCooldown[provider];
+    const now = Date.now();
+    let scope: 'hard' | 'soft' = 'soft';
+    let cooldownMs = BACKGROUND_TRANSIENT_COOLDOWN_MS;
+
     if (err instanceof LlmHttpError) {
         if (err.status === 429) {
             const parsed = err.retryAfterMs ?? DEFAULT_RATE_LIMIT_COOLDOWN_MS;
@@ -117,19 +148,25 @@ function recordProviderFailure(provider: ConcreteLlmProvider, err: unknown): voi
                 MAX_RATE_LIMIT_COOLDOWN_MS,
                 Math.max(MIN_RATE_LIMIT_COOLDOWN_MS, parsed)
             );
+            // Only hard-block critical requests when daily quota is exhausted or reset is long
+            scope =
+                err.isDailyQuota || cooldownMs >= DAILY_QUOTA_THRESHOLD_MS
+                    ? 'hard'
+                    : 'soft';
         } else if (err.status === 401 || err.status === 403 || err.status === 404) {
             cooldownMs = CONFIG_ERROR_COOLDOWN_MS;
+            scope = 'hard';
         }
     }
 
-    providerCooldownUntil[provider] = Math.max(
-        providerCooldownUntil[provider],
-        Date.now() + cooldownMs
-    );
+    if (scope === 'hard') {
+        state.hardUntil = Math.max(state.hardUntil, now + cooldownMs);
+    }
+    state.softUntil = Math.max(state.softUntil, now + cooldownMs);
 
     const reason = err instanceof Error ? err.message : String(err);
     console.warn(
-        `[AI] Provider ${provider} cooled down for ${Math.ceil(cooldownMs / 1000)}s: ${reason}`
+        `[AI] Provider ${provider} ${scope}-cooled down for ${Math.ceil(cooldownMs / 1000)}s: ${reason}`
     );
 }
 
@@ -168,8 +205,10 @@ export function resolveLlmProvider(): {
         return { provider: 'none', model: null };
     }
     const now = Date.now();
-    const ready = configured.find((p) => providerCooldownUntil[p.provider] <= now);
-    return ready ?? configured[0];
+    const fullyReady = configured.find((p) => !isAnyCooledDown(p.provider, now));
+    if (fullyReady) return fullyReady;
+    const nonHard = configured.find((p) => !isHardCooledDown(p.provider, now));
+    return nonHard ?? configured[0];
 }
 
 export function isLlmConfigured(): boolean {
@@ -252,7 +291,8 @@ async function callGroq(options: LlmGenerateOptions): Promise<LlmTextResult> {
             'groq',
             res.status,
             `Groq API error (${res.status}): ${errText.slice(0, 300)}`,
-            extractRetryAfterMs(res.headers, errText)
+            extractRetryAfterMs(res.headers, errText),
+            isDailyQuotaBody(errText)
         );
     }
 
@@ -328,7 +368,8 @@ async function callGemini(options: LlmGenerateOptions): Promise<LlmTextResult> {
             'gemini',
             res.status,
             `Gemini API error (${res.status}): ${errText.slice(0, 300)}`,
-            extractRetryAfterMs(res.headers, errText)
+            extractRetryAfterMs(res.headers, errText),
+            isDailyQuotaBody(errText)
         );
     }
 
@@ -400,18 +441,32 @@ async function runWithProviderFailover<T>(
     }
 
     const now = Date.now();
-    const candidates = configured.filter(
-        (entry) => providerCooldownUntil[entry.provider] <= now
-    );
+    const priority = options.priority ?? 'critical';
+    const fullyReady = configured.filter((entry) => !isAnyCooledDown(entry.provider, now));
 
+    let candidates = fullyReady;
     if (candidates.length === 0) {
-        const earliestMs = Math.min(
-            ...configured.map((entry) => providerCooldownUntil[entry.provider])
-        );
-        const waitSec = Math.max(1, Math.ceil((earliestMs - now) / 1000));
-        throw new LlmUnavailableError(
-            `All configured LLM providers are in cooldown (next retry in ${waitSec}s)`
-        );
+        if (priority === 'critical') {
+            // For critical calls (moderation, ask, summary), still try providers that are only soft-cooled (short RPM 429 or transient error)
+            candidates = configured.filter((entry) => !isHardCooledDown(entry.provider, now));
+        }
+
+        if (candidates.length === 0) {
+            const earliestMs = Math.min(
+                ...configured.map((entry) =>
+                    priority === 'critical'
+                        ? providerCooldown[entry.provider].hardUntil
+                        : Math.max(
+                            providerCooldown[entry.provider].hardUntil,
+                            providerCooldown[entry.provider].softUntil
+                        )
+                )
+            );
+            const waitSec = Math.max(1, Math.ceil((earliestMs - now) / 1000));
+            throw new LlmUnavailableError(
+                `All configured LLM providers are in cooldown (next retry in ${waitSec}s)`
+            );
+        }
     }
 
     let lastError: unknown;

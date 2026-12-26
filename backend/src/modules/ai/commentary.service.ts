@@ -7,12 +7,17 @@ import { wsHub } from '../realtime/ws.hub';
 import { generateText, isLlmConfigured } from './llm.client';
 
 const ACTIVE_AUDIENCE_TTL_SEC = 90;
-const MAX_IN_FLIGHT_LLM = 4;
+const MAX_IN_FLIGHT_LLM = 2;
 const LLM_COOLDOWN_MS = 15_000;
+// Keep commentary well under free-tier RPM/RPD caps so critical requests (moderation, ask, summary) keep quota
+const AUTO_COMMENTARY_LLM_INTERVAL_MS = 20_000;
+const ADMIN_COMMENTARY_LLM_INTERVAL_MS = 8_000;
 
 let commentaryUnsubscribe: (() => void) | null = null;
 let inFlightLlm = 0;
 let llmCooldownUntil = 0;
+let lastAutoLlmAt = 0;
+let lastAdminLlmAt = 0;
 
 function activeKey(matchId: string): string {
     return `krikbuzz:active:match:${matchId}`;
@@ -137,14 +142,28 @@ CRITICAL GROUNDING RULES:
 
 async function generateCommentaryLine(
     ball: BallRecord,
+    source: BallRecordedEvent['source'],
     useLlm: boolean
 ): Promise<{ text: string; source: 'llm' | 'fallback' }> {
     if (!useLlm || !isLlmConfigured()) {
         return { text: buildFallbackCommentary(ball), source: 'fallback' };
     }
 
-    if (Date.now() < llmCooldownUntil || inFlightLlm >= MAX_IN_FLIGHT_LLM) {
+    const now = Date.now();
+    if (now < llmCooldownUntil || inFlightLlm >= MAX_IN_FLIGHT_LLM) {
         return { text: buildFallbackCommentary(ball), source: 'fallback' };
+    }
+
+    if (source === 'simulator') {
+        if (now - lastAutoLlmAt < AUTO_COMMENTARY_LLM_INTERVAL_MS) {
+            return { text: buildFallbackCommentary(ball), source: 'fallback' };
+        }
+        lastAutoLlmAt = now;
+    } else {
+        if (now - lastAdminLlmAt < ADMIN_COMMENTARY_LLM_INTERVAL_MS) {
+            return { text: buildFallbackCommentary(ball), source: 'fallback' };
+        }
+        lastAdminLlmAt = now;
     }
 
     const ballFacts = {
@@ -171,8 +190,9 @@ async function generateCommentaryLine(
             systemPrompt: COMMENTARY_SYSTEM_PROMPT,
             userPrompt: `Ball data JSON:\n${JSON.stringify(ballFacts)}\n\nWrite one broadcast commentary sentence:`,
             temperature: 0.4,
-            maxTokens: 70,
-            timeoutMs: 3500,
+            maxTokens: 120,
+            timeoutMs: 5000,
+            priority: 'background',
         });
 
         const sanitized = sanitizeSingleLine(result.text);
@@ -208,7 +228,7 @@ async function handleBallRecorded(event: BallRecordedEvent): Promise<void> {
     }
 
     const useLlm = source === 'admin' || (await hasActiveAudience(matchId));
-    const { text: commentary } = await generateCommentaryLine(ball, useLlm);
+    const { text: commentary } = await generateCommentaryLine(ball, source, useLlm);
 
     await pool.query(
         `UPDATE balls
