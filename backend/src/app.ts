@@ -1,3 +1,5 @@
+import fs from 'fs';
+import path from 'path';
 import express, { Request, Response, NextFunction } from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
@@ -15,7 +17,20 @@ import { aiRouter } from './modules/ai/ai.routes';
 export const app = express();
 
 app.set('trust proxy', 1);
-app.use(helmet());
+app.use(
+    helmet({
+        contentSecurityPolicy: {
+            directives: {
+                defaultSrc: ["'self'"],
+                scriptSrc: ["'self'"],
+                styleSrc: ["'self'", "'unsafe-inline'"],
+                imgSrc: ["'self'", 'data:', 'blob:'],
+                connectSrc: ["'self'", 'ws:', 'wss:'],
+                fontSrc: ["'self'", 'data:'],
+            },
+        },
+    })
+);
 app.use(
     cors({
         origin: env.CORS_ORIGIN === '*' ? true : env.CORS_ORIGIN.split(','),
@@ -44,6 +59,49 @@ app.use('/api/matches', matchRouter);
 app.use('/api/matches', predictionsRouter);
 app.use('/api/matches', chatRouter);
 app.use('/api/matches', aiRouter);
+
+// Keep unknown API endpoints strictly JSON 404 (never return SPA index.html for /api/*)
+app.use('/api', (_req: Request, res: Response) => {
+    res.status(404).json({ error: 'Not found' });
+});
+
+function resolveClientDistDir(): string | null {
+    const candidates = [
+        path.resolve(process.cwd(), 'public'), // Production Docker container (/app/public)
+        path.resolve(__dirname, '../../frontend/dist'), // Local run from backend/src or backend/dist
+        path.resolve(process.cwd(), '../frontend/dist'), // Fallback relative to backend/
+    ];
+
+    return (
+        candidates.find((dir) => fs.existsSync(path.join(dir, 'index.html'))) ?? null
+    );
+}
+
+const clientDistDir = resolveClientDistDir();
+
+if (clientDistDir) {
+    console.log(`[Web] Serving static SPA bundle from ${clientDistDir}`);
+
+    app.use(
+        express.static(clientDistDir, {
+            index: false,
+            maxAge: '7d',
+            setHeaders: (res, filePath) => {
+                if (filePath.endsWith('.html')) {
+                    res.setHeader('Cache-Control', 'no-cache');
+                }
+            },
+        })
+    );
+
+    app.get('/{*splat}', (req: Request, res: Response, next: NextFunction) => {
+        if (req.path === '/ws' || req.path.startsWith('/ws/')) {
+            return next();
+        }
+        res.setHeader('Cache-Control', 'no-cache');
+        res.sendFile(path.join(clientDistDir, 'index.html'));
+    });
+}
 
 app.use((_req: Request, res: Response) => {
     res.status(404).json({ error: 'Not found' });
