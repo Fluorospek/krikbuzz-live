@@ -9,6 +9,7 @@ import { startDemoSimulator, stopDemoSimulator } from './modules/cricket/simulat
 import { wsHub } from './modules/realtime/ws.hub';
 import { initRealtimeBridge, shutdownRealtimeBridge } from './modules/realtime/realtime.bridge';
 import { initPredictionScoring, shutdownPredictionScoring } from './modules/predictions/predictions.service';
+import { logLlmStatus } from './modules/ai/llm.client';
 
 const server = http.createServer(app);
 let isShuttingDown = false;
@@ -17,6 +18,7 @@ async function bootstrap(): Promise<void> {
     await runMigrations();
     await seedAdmin();
     await seedDemoMatch();
+    logLlmStatus();
 
     await initRealtimeBridge();
     initPredictionScoring();

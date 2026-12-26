@@ -4,6 +4,7 @@ import { AppError } from '../../utils/errors';
 import { getMatchMeta } from '../cricket/match.service';
 import { publishMatchEvent } from '../realtime/realtime.bridge';
 import { consumeChatRateLimit, RateLimitResult } from './chat.ratelimit';
+import { assertChatMessageAllowed } from '../ai/moderation.service';
 
 interface ChatRow {
     id: string;
@@ -90,7 +91,10 @@ export async function postChatMessage(
         );
     }
 
-    // 3. Persist accepted message to PostgreSQL
+    // 3. Synchronous AI moderation (throws HTTP 422 on abuse before DB insert or WS broadcast)
+    await assertChatMessageAllowed(text);
+
+    // 4. Persist accepted message to PostgreSQL
     const insertRes = await pool.query<{
         id: string;
         match_id: string;
@@ -114,7 +118,7 @@ export async function postChatMessage(
         createdAt: row.created_at.toISOString(),
     };
 
-    // 4. Fan out across all instances via Redis Pub/Sub -> WebSocket hub
+    // 5. Fan out across all instances via Redis Pub/Sub -> WebSocket hub
     await publishMatchEvent(matchId, {
         type: 'chat',
         matchId,

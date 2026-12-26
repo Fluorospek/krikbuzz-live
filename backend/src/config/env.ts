@@ -17,7 +17,13 @@ const envSchema = z.object({
     SIMULATOR_ENABLED: z.enum(['true', 'false']).default('true'),
     SIMULATOR_INTERVAL_MS: z.coerce.number().int().min(500).max(10_000).default(2800),
     SIMULATOR_RESET_PAUSE_MS: z.coerce.number().int().min(1000).max(60_000).default(6000),
-    INSTANCE_ID: z.string().trim().optional()
+    INSTANCE_ID: z.string().trim().optional(),
+    LLM_PROVIDER: z.enum(['auto', 'groq', 'gemini', 'none']).default('auto'),
+    GROQ_API_KEY: z.string().trim().optional(),
+    GROQ_MODEL: z.string().trim().min(1).default('llama-3.1-8b-instant'),
+    GEMINI_API_KEY: z.string().trim().optional(),
+    GEMINI_MODEL: z.string().trim().min(1).default('gemini-2.5-flash-lite'),
+    LLM_TIMEOUT_MS: z.coerce.number().int().min(1000).max(20_000).default(4500),
 });
 
 const parsed = envSchema.safeParse(process.env);
