@@ -21,6 +21,11 @@ app.use(
 );
 app.use(express.json({ limit: '100kb' }));
 
+app.use((_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Instance-Id', env.INSTANCE_ID);
+    next();
+});
+
 app.get('/api/health', async (_req: Request, res: Response) => {
     try {
         await Promise.all([checkPostgres(), checkRedis()]);

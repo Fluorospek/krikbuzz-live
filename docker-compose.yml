@@ -31,6 +31,56 @@ services:
       timeout: 5s
       retries: 5
 
+  app-1:
+    build: .
+    container_name: krikbuzz_app_1
+    profiles: [ "scale" ]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - "4001:4000"
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      INSTANCE_ID: app-1
+      DATABASE_URL: postgres://krikbuzz:krikbuzz-dev-password@postgres:5432/krikbuzz
+      DATABASE_SSL: "false"
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: local-scale-test-secret-at-least-32-chars
+      ADMIN_EMAIL: admin@krikbuzz.com
+      ADMIN_PASSWORD: OkPassword@123
+      ADMIN_NAME: Krikbuzz Admin
+      SIMULATOR_ENABLED: "true"
+      SIMULATOR_INTERVAL_MS: 2800
+
+  app-2:
+    build: .
+    container_name: krikbuzz_app_2
+    profiles: [ "scale" ]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - "4002:4000"
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      INSTANCE_ID: app-2
+      DATABASE_URL: postgres://krikbuzz:krikbuzz-dev-password@postgres:5432/krikbuzz
+      DATABASE_SSL: "false"
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: local-scale-test-secret-at-least-32-chars
+      ADMIN_EMAIL: admin@krikbuzz.com
+      ADMIN_PASSWORD: OkPassword@123
+      ADMIN_NAME: Krikbuzz Admin
+      SIMULATOR_ENABLED: "true"
+      SIMULATOR_INTERVAL_MS: 2800
+
 volumes:
   postgres_data:
   redis_data:

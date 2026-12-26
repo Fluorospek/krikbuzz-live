@@ -3,17 +3,20 @@ import path from 'path';
 import { pool } from './pool';
 
 const MIGRATIONS_DIR = path.join(__dirname, 'migrations');
+const MIGRATION_LOCK_KEY = 85832202;
 
 export async function runMigrations(): Promise<void> {
     const client = await pool.connect();
 
     try {
+        await client.query('SELECT pg_advisory_lock($1)', [MIGRATION_LOCK_KEY]);
+
         await client.query(`
-            CREATE TABLE IF NOT EXISTS schema_migrations (
-                filename TEXT PRIMARY KEY,
-                applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-            );
-        `);
+        CREATE TABLE IF NOT EXISTS schema_migrations (
+            filename TEXT PRIMARY KEY,
+            applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+    `);
 
         const appliedResult = await client.query<{ filename: string }>(
             'SELECT filename FROM schema_migrations'
@@ -48,8 +51,11 @@ export async function runMigrations(): Promise<void> {
             }
         }
 
-        console.log('Database migration completed');
+        console.log('Database migrations up to date.');
     } finally {
+        await client
+            .query('SELECT pg_advisory_unlock($1)', [MIGRATION_LOCK_KEY])
+            .catch(() => undefined);
         client.release();
     }
 }

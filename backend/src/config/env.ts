@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import { z } from 'zod';
+import crypto from 'crypto'
 
 const envSchema = z.object({
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -16,6 +17,7 @@ const envSchema = z.object({
     SIMULATOR_ENABLED: z.enum(['true', 'false']).default('true'),
     SIMULATOR_INTERVAL_MS: z.coerce.number().int().min(500).max(10_000).default(2800),
     SIMULATOR_RESET_PAUSE_MS: z.coerce.number().int().min(1000).max(60_000).default(6000),
+    INSTANCE_ID: z.string().trim().optional()
 });
 
 const parsed = envSchema.safeParse(process.env);
@@ -24,5 +26,7 @@ if (!parsed.success) {
     console.error('Invalid environment configuration:', parsed.error.flatten().fieldErrors);
     process.exit(1);
 }
-
-export const env = parsed.data;
+export const env = {
+    ...parsed.data,
+    INSTANCE_ID: parsed.data.INSTANCE_ID || `inst-${crypto.randomUUID().slice(0, 8)}`,
+};
