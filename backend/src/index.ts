@@ -10,6 +10,7 @@ import { wsHub } from './modules/realtime/ws.hub';
 import { initRealtimeBridge, shutdownRealtimeBridge } from './modules/realtime/realtime.bridge';
 import { initPredictionScoring, shutdownPredictionScoring } from './modules/predictions/predictions.service';
 import { logLlmStatus } from './modules/ai/llm.client';
+import { initBallCommentary, shutdownBallCommentary } from './modules/ai/commentary.service';
 
 const server = http.createServer(app);
 let isShuttingDown = false;
@@ -22,6 +23,7 @@ async function bootstrap(): Promise<void> {
 
     await initRealtimeBridge();
     initPredictionScoring();
+    initBallCommentary();
     wsHub.attach(server);
 
     server.listen(env.PORT, '0.0.0.0', () => {
@@ -36,6 +38,7 @@ bootstrap().catch(async (err) => {
     console.error('Failed to start server:', err);
     stopDemoSimulator();
     shutdownPredictionScoring();
+    shutdownBallCommentary();
     await Promise.allSettled([
         shutdownRealtimeBridge(),
         wsHub.close(),
@@ -52,6 +55,7 @@ async function shutdown(signal: string): Promise<void> {
     console.log(`${signal} received on [${env.INSTANCE_ID}]. Shutting down gracefully...`);
     stopDemoSimulator();
     shutdownPredictionScoring();
+    shutdownBallCommentary();
 
     await shutdownRealtimeBridge();
     await wsHub.close();

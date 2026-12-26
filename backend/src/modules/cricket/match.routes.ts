@@ -12,6 +12,7 @@ import {
     listMatchesWithScoreboards,
 } from './match.service';
 import { simulateAdminDelivery } from './simulator.service';
+import { markMatchActive } from '../ai/commentary.service';
 
 export const matchRouter = Router();
 
@@ -19,6 +20,7 @@ export const matchRouter = Router();
 matchRouter.get(
     '/',
     asyncHandler(async (_req, res) => {
+        markMatchActive('demo');
         const scoreboards = await listMatchesWithScoreboards();
 
         const matches = scoreboards.map((sb) => ({
@@ -45,6 +47,7 @@ matchRouter.get(
     '/:id',
     asyncHandler(async (req, res) => {
         const { id } = matchParamsSchema.parse(req.params);
+        markMatchActive(id);
         const scoreboard = await getMatchScoreboard(id);
         res.status(200).json(scoreboard);
     })
@@ -55,6 +58,7 @@ matchRouter.get(
     '/:id/balls',
     asyncHandler(async (req, res) => {
         const { id } = matchParamsSchema.parse(req.params);
+        markMatchActive(id);
         const { since } = ballsQuerySchema.parse(req.query);
         const balls = await getBallsSince(id, since);
         res.status(200).json({ balls });

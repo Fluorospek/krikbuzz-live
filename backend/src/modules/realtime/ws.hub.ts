@@ -4,6 +4,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { AppError } from '../../utils/errors';
 import { getBallsSince, getMatchMeta } from '../cricket/match.service';
 import { WsBallEvent, WsServerEvent } from './ws.types';
+import { markMatchActive } from '../ai/commentary.service';
 
 const HEARTBEAT_INTERVAL_MS = 30_000;
 const MAX_BUFFER_EVENTS = 500;
@@ -125,6 +126,7 @@ export class WebSocketHub {
         };
 
         this.addClient(client);
+        markMatchActive(matchId);
 
         ws.on('pong', () => {
             client.isAlive = true;
@@ -323,7 +325,11 @@ export class WebSocketHub {
     }
 
     private runHeartbeat(): void {
-        for (const room of this.rooms.values()) {
+        for (const [matchId, room] of this.rooms.entries()) {
+            if (room.size > 0) {
+                markMatchActive(matchId);
+            }
+
             for (const client of room) {
                 if (!client.isAlive) {
                     this.removeClient(client);
