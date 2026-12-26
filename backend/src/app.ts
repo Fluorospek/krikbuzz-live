@@ -10,6 +10,7 @@ import { AppError } from './utils/errors';
 import { matchRouter } from './modules/cricket/match.routes';
 import { predictionsRouter } from './modules/predictions/predictions.routes';
 import { chatRouter } from './modules/chat/chat.routes';
+import { aiRouter } from './modules/ai/ai.routes';
 
 export const app = express();
 
@@ -42,6 +43,7 @@ app.use('/api/auth', authRouter);
 app.use('/api/matches', matchRouter);
 app.use('/api/matches', predictionsRouter);
 app.use('/api/matches', chatRouter);
+app.use('/api/matches', aiRouter);
 
 app.use((_req: Request, res: Response) => {
     res.status(404).json({ error: 'Not found' });

@@ -13,6 +13,7 @@ import {
 } from './match.service';
 import { simulateAdminDelivery } from './simulator.service';
 import { markMatchActive } from '../ai/commentary.service';
+import { listInningsSummaries } from '../ai/summary.service';
 
 export const matchRouter = Router();
 
@@ -42,14 +43,21 @@ matchRouter.get(
     })
 );
 
-// GET /api/matches/:id — full live scoreboard, batters, bowlers, FOW & next predictable over
+// GET /api/matches/:id — full live scoreboard, batters, bowlers, FOW & innings summaries
 matchRouter.get(
     '/:id',
     asyncHandler(async (req, res) => {
         const { id } = matchParamsSchema.parse(req.params);
         markMatchActive(id);
         const scoreboard = await getMatchScoreboard(id);
-        res.status(200).json(scoreboard);
+        const { summaries } = await listInningsSummaries(
+            id,
+            scoreboard.match.cycleNumber
+        );
+        res.status(200).json({
+            ...scoreboard,
+            inningsSummaries: summaries,
+        });
     })
 );
 
