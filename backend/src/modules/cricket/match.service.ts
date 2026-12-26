@@ -510,3 +510,18 @@ export async function getCycleBallCount(matchId: string): Promise<{
         cycleBallCount: Number(res.rows[0]?.count ?? 0),
     };
 }
+
+export async function getInningsBallCount(
+    matchId: string,
+    cycleNumber: number,
+    innings: 1 | 2
+): Promise<number> {
+    const res = await pool.query<{ count: string }>(
+        `SELECT COUNT(*)::text AS count
+        FROM balls
+        WHERE match_id = $1 AND cycle_number = $2 AND innings = $3`,
+        [matchId, cycleNumber, innings]
+    );
+
+    return Number(res.rows[0]?.count ?? 0);
+}

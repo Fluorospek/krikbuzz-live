@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { asyncHandler } from '../../utils/asyncHandler';
-import { requireAuth } from '../../middleware/auth';
+import { optionalAuth, requireAuth } from '../../middleware/auth';
 import { matchParamsSchema } from '../cricket/match.schema';
 import { createPredictionSchema } from './predictions.schema';
 import {
@@ -37,6 +37,7 @@ predictionsRouter.get(
 // GET /api/matches/:id/leaderboard — public live leaderboard (+ myPredictions when authenticated)
 predictionsRouter.get(
     '/:id/leaderboard',
+    optionalAuth,
     asyncHandler(async (req, res) => {
         const { id } = matchParamsSchema.parse(req.params);
         const data = await getLeaderboard(id, req.user?.id);

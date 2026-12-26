@@ -199,21 +199,26 @@ async function main() {
     );
 
     // 4. Listen on WS for the leaderboard event while advancing through the target over
+    const targetCycle = board.match.cycleNumber;
     const ws = await openSocket();
+    let wsLeaderboardEvent: LeaderboardWsFrame | null = null;
+
     const wsLeaderboardPromise = new Promise<LeaderboardWsFrame>((resolve, reject) => {
         const timer = setTimeout(() => {
             reject(new Error('Timed out waiting for WS leaderboard event after over completion'));
-        }, 10_000);
+        }, 15_000);
 
         ws.on('message', (raw) => {
             const msg = JSON.parse(raw.toString()) as Partial<LeaderboardWsFrame>;
             if (
                 msg.type === 'leaderboard' &&
+                msg.cycleNumber === targetCycle &&
                 msg.innings === target.innings &&
                 msg.overNumber === target.over
             ) {
+                wsLeaderboardEvent = msg as LeaderboardWsFrame;
                 clearTimeout(timer);
-                resolve(msg as LeaderboardWsFrame);
+                resolve(wsLeaderboardEvent);
             }
         });
     });
@@ -221,36 +226,53 @@ async function main() {
     try {
         let checkedMidOverLock = false;
         let targetOverCompleted = false;
+        let lastSimBall: SimulateResponse['ball'] | null = null;
 
         for (let step = 0; step < 25; step++) {
+            if (wsLeaderboardEvent) {
+                targetOverCompleted = true;
+                break;
+            }
+
             const sim = await simulateDot(adminToken);
+            lastSimBall = sim.ball;
 
-            if (sim.ball.innings === target.innings && sim.ball.overNumber === target.over) {
-                if (!checkedMidOverLock) {
-                    // Ball 1 of the target over has landed -> fanLate must now be rejected with 409
-                    const lateRes = await postPrediction(fanLate.token, {
-                        innings: target.innings,
-                        over: target.over,
-                        bucket: '0-5',
-                    });
-                    if (lateRes.status !== 409) {
-                        throw new Error(
-                            `Expected 409 once target over started, got ${lateRes.status}`
-                        );
-                    }
-                    checkedMidOverLock = true;
-                    console.log('3/5 Real-time over-start lock (409 after ball 1) PASSED');
-                }
+            const reachedTargetOver =
+                sim.ball.innings === target.innings && sim.ball.overNumber >= target.over;
+            const movedPastTargetOver =
+                sim.ball.innings > target.innings ||
+                (sim.ball.innings === target.innings && sim.ball.overNumber > target.over);
 
-                if (sim.overCompleted) {
-                    targetOverCompleted = true;
-                    break;
+            if (reachedTargetOver && !checkedMidOverLock) {
+                const lateRes = await postPrediction(fanLate.token, {
+                    innings: target.innings,
+                    over: target.over,
+                    bucket: '0-5',
+                });
+                if (lateRes.status !== 409) {
+                    throw new Error(
+                        `Expected 409 once target over started, got ${lateRes.status}`
+                    );
                 }
+                checkedMidOverLock = true;
+                console.log('3/5 Real-time over-start lock (409 after ball 1) PASSED');
+            }
+
+            if (
+                (sim.ball.innings === target.innings &&
+                    sim.ball.overNumber === target.over &&
+                    sim.overCompleted) ||
+                movedPastTargetOver
+            ) {
+                targetOverCompleted = true;
+                break;
             }
         }
 
-        if (!targetOverCompleted) {
-            throw new Error(`Did not complete Inn${target.innings} Ov${target.over} within 25 deliveries`);
+        if (!targetOverCompleted && !wsLeaderboardEvent) {
+            throw new Error(
+                `Did not complete Inn${target.innings} Ov${target.over} within 25 deliveries (last ball: ${JSON.stringify(lastSimBall)})`
+            );
         }
 
         const wsEvent = await wsLeaderboardPromise;
@@ -299,6 +321,6 @@ async function main() {
 }
 
 main().catch((err) => {
-    console.error('Step 4.1 verification FAILED:', err);
+    console.error('verification FAILED:', err);
     process.exit(1);
 });

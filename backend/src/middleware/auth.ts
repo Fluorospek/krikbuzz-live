@@ -44,6 +44,20 @@ function verifyToken(token: string): AuthUser {
     }
 }
 
+export function optionalAuth(req: Request, _res: Response, next: NextFunction): void {
+    const token = extractBearerToken(req);
+    if (!token) {
+        return next();
+    }
+
+    try {
+        req.user = verifyToken(token);
+    } catch {
+        // Ignore invalid/expired tokens so public routes remain accessible
+    }
+    next();
+}
+
 export function requireAuth(req: Request, _res: Response, next: NextFunction): void {
     const token = extractBearerToken(req);
     if (!token) {

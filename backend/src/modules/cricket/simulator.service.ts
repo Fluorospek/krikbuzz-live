@@ -6,7 +6,7 @@ import { getDemoReplay } from './cricsheet.loader';
 import { ExtraType, WicketType } from './cricket.types';
 import {
     DeliveryPayload,
-    getCycleBallCount,
+    getInningsBallCount,
     getMatchScoreboard,
     recordBall,
     RecordBallResult,
@@ -66,46 +66,67 @@ export async function stepDemoReplay(
     source: 'simulator' | 'admin'
 ): Promise<RecordBallResult | null> {
     const replay = getDemoReplay();
-    const { match, cycleBallCount } = await getCycleBallCount(DEMO_MATCH_ID);
+    let board = await getMatchScoreboard(DEMO_MATCH_ID);
 
-    const reachedEnd =
-        match.status === 'completed' || cycleBallCount >= replay.deliveries.length;
-
-    if (reachedEnd) {
-        // Admin trigger resets immediately and bowls ball 1; background loop pauses briefly
-        if (source === 'simulator' && match.updatedAt) {
-            const elapsedMs = Date.now() - new Date(match.updatedAt).getTime();
+    if (board.match.status === 'completed') {
+        if (source === 'simulator' && board.match.updatedAt) {
+            const elapsedMs = Date.now() - new Date(board.match.updatedAt).getTime();
             if (elapsedMs < env.SIMULATOR_RESET_PAUSE_MS) {
                 return null;
             }
         }
 
         await resetMatchCycle(DEMO_MATCH_ID, replay.battingFirst, replay.bowlingFirst);
-
-        const firstDelivery = replay.deliveries[0];
-        if (!firstDelivery) {
-            throw new AppError(500, 'Demo replay contains no deliveries');
-        }
-
-        const { replayIndex: _idx, runsTotal: _total, ...payload } = firstDelivery;
-        return recordBall(DEMO_MATCH_ID, payload, { source });
+        board = await getMatchScoreboard(DEMO_MATCH_ID);
     }
 
-    const nextDelivery = replay.deliveries[cycleBallCount];
-    const followingDelivery = replay.deliveries[cycleBallCount + 1];
+    const inningsDeliveries = replay.deliveries.filter(
+        (d) => d.innings === board.match.currentInnings
+    );
+    const sourceDeliveries =
+        inningsDeliveries.length > 0 ? inningsDeliveries : replay.deliveries;
 
-    // Ensure shortened/early-ending Cricsheet innings still transition cleanly
-    const isLastBallOfReplay = !followingDelivery;
-    const isLastBallOfInnings1 =
-        nextDelivery.innings === 1 &&
-        (!followingDelivery || followingDelivery.innings === 2);
+    if (sourceDeliveries.length === 0) {
+        throw new AppError(500, 'Demo replay contains no deliveries');
+    }
 
-    const { replayIndex: _idx, runsTotal: _total, ...payload } = nextDelivery;
+    const innBallCount = await getInningsBallCount(
+        DEMO_MATCH_ID,
+        board.match.cycleNumber,
+        board.match.currentInnings
+    );
 
-    return recordBall(DEMO_MATCH_ID, payload, {
-        source,
-        forceEndInnings: isLastBallOfReplay || isLastBallOfInnings1,
-    });
+    const nextDelivery = sourceDeliveries[innBallCount % sourceDeliveries.length];
+    const active = board.activeInnings;
+
+    // Always derive overNumber & ballInOver from live legalBalls so custom /simulate
+    // deliveries and Cricsheet replay ticks stay strictly aligned
+    const completedOvers = Math.floor(active.legalBalls / 6);
+    const legalInCurrentOver = active.legalBalls % 6;
+    const overNumber = completedOvers + 1;
+    const ballInOver = nextDelivery.isLegal
+        ? legalInCurrentOver + 1
+        : legalInCurrentOver;
+
+    const payload: DeliveryPayload = {
+        innings: board.match.currentInnings,
+        overNumber,
+        ballInOver,
+        battingTeam: active.battingTeam,
+        bowlingTeam: active.bowlingTeam,
+        striker: nextDelivery.striker,
+        nonStriker: nextDelivery.nonStriker,
+        bowler: nextDelivery.bowler,
+        runsBatter: nextDelivery.runsBatter,
+        runsExtras: nextDelivery.runsExtras,
+        extraType: nextDelivery.extraType,
+        isLegal: nextDelivery.isLegal,
+        isWicket: nextDelivery.isWicket,
+        wicketType: nextDelivery.wicketType,
+        dismissedBatter: nextDelivery.dismissedBatter,
+    };
+
+    return recordBall(DEMO_MATCH_ID, payload, { source });
 }
 
 /**
