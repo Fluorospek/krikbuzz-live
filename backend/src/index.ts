@@ -8,6 +8,7 @@ import { seedAdmin, seedDemoMatch } from './db/seed';
 import { startDemoSimulator, stopDemoSimulator } from './modules/cricket/simulator.service';
 import { wsHub } from './modules/realtime/ws.hub';
 import { initRealtimeBridge, shutdownRealtimeBridge } from './modules/realtime/realtime.bridge';
+import { initPredictionScoring, shutdownPredictionScoring } from './modules/predictions/predictions.service';
 
 const server = http.createServer(app);
 let isShuttingDown = false;
@@ -18,6 +19,7 @@ async function bootstrap(): Promise<void> {
     await seedDemoMatch();
 
     await initRealtimeBridge();
+    initPredictionScoring();
     wsHub.attach(server);
 
     server.listen(env.PORT, '0.0.0.0', () => {
@@ -31,6 +33,7 @@ async function bootstrap(): Promise<void> {
 bootstrap().catch(async (err) => {
     console.error('Failed to start server:', err);
     stopDemoSimulator();
+    shutdownPredictionScoring();
     await Promise.allSettled([
         shutdownRealtimeBridge(),
         wsHub.close(),
@@ -46,6 +49,7 @@ async function shutdown(signal: string): Promise<void> {
 
     console.log(`${signal} received on [${env.INSTANCE_ID}]. Shutting down gracefully...`);
     stopDemoSimulator();
+    shutdownPredictionScoring();
 
     await shutdownRealtimeBridge();
     await wsHub.close();

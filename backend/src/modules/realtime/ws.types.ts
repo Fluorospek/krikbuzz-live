@@ -1,5 +1,7 @@
 import { BallRecord, MatchMeta, MatchScoreboard } from '../cricket/cricket.types';
 
+export type PredictionBucket = '0-5' | '6-10' | '11+';
+
 export interface WsBallEvent {
     type: 'ball';
     matchId: string;
@@ -51,6 +53,29 @@ export interface WsMatchResetEvent {
     previousCycle: number;
     newCycle: number;
     match: MatchMeta;
+}
+
+export interface LeaderboardEntry {
+    rank: number;
+    userId: string;
+    name: string;
+    points: number;
+    exactCalls: number;
+    adjacentCalls: number;
+    scoredPredictions: number;
+    totalPredictions: number;
+}
+
+export interface WsLeaderboardEvent {
+    type: 'leaderboard';
+    matchId: string;
+    cycleNumber: number;
+    innings: 1 | 2;
+    overNumber: number;
+    runsInOver?: number;
+    actualBucket?: PredictionBucket;
+    scoredCount?: number;
+    leaderboard?: LeaderboardEntry[];
 }
 
 export type WsServerEvent =

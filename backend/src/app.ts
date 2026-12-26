@@ -8,6 +8,7 @@ import { ZodError } from 'zod';
 import { authRouter } from './modules/auth/auth.routes';
 import { AppError } from './utils/errors';
 import { matchRouter } from './modules/cricket/match.routes';
+import { predictionsRouter } from './modules/predictions/predictions.routes';
 
 export const app = express();
 
@@ -38,6 +39,7 @@ app.get('/api/health', async (_req: Request, res: Response) => {
 
 app.use('/api/auth', authRouter);
 app.use('/api/matches', matchRouter);
+app.use('/api/matches', predictionsRouter);
 
 app.use((_req: Request, res: Response) => {
     res.status(404).json({ error: 'Not found' });
