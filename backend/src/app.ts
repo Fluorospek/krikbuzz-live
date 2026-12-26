@@ -9,6 +9,7 @@ import { authRouter } from './modules/auth/auth.routes';
 import { AppError } from './utils/errors';
 import { matchRouter } from './modules/cricket/match.routes';
 import { predictionsRouter } from './modules/predictions/predictions.routes';
+import { chatRouter } from './modules/chat/chat.routes';
 
 export const app = express();
 
@@ -40,6 +41,7 @@ app.get('/api/health', async (_req: Request, res: Response) => {
 app.use('/api/auth', authRouter);
 app.use('/api/matches', matchRouter);
 app.use('/api/matches', predictionsRouter);
+app.use('/api/matches', chatRouter);
 
 app.use((_req: Request, res: Response) => {
     res.status(404).json({ error: 'Not found' });
@@ -58,6 +60,17 @@ app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
     }
 
     if (err instanceof AppError) {
+        if (
+            err.statusCode === 429 &&
+            err.details &&
+            typeof (err.details as { retryAfterSeconds?: unknown }).retryAfterSeconds === 'number'
+        ) {
+            res.setHeader(
+                'Retry-After',
+                String((err.details as { retryAfterSeconds: number }).retryAfterSeconds)
+            );
+        }
+
         res.status(err.statusCode).json({
             error: err.message,
             ...(err.details !== undefined ? { details: err.details } : {}),

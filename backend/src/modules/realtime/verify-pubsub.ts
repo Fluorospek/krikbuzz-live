@@ -161,6 +161,6 @@ async function main() {
 }
 
 main().catch((err) => {
-    console.error('Step 3.2 Pub/Sub verification FAILED:', err);
+    console.error('verification FAILED:', err);
     process.exit(1);
 });

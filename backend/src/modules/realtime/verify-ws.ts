@@ -235,6 +235,6 @@ async function main() {
 }
 
 main().catch((err) => {
-    console.error('Step 3.1 verification FAILED:', err);
+    console.error('verification FAILED:', err);
     process.exit(1);
 });
