@@ -134,7 +134,7 @@ export async function moderateChatMessage(
                 systemPrompt: MODERATION_SYSTEM_PROMPT,
                 userPrompt: `Classify this fan chat message:\n"""\n${text}\n"""`,
                 temperature: 0,
-                maxTokens: 120,
+                maxTokens: 256,
                 timeoutMs: 3500,
                 allowUnsafeInput: true,
             },
