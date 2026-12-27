@@ -22,6 +22,7 @@ export interface LlmTextResult {
     provider: ConcreteLlmProvider;
     model: string;
     latencyMs: number;
+    finishReason?: string;
 }
 
 export interface LlmJsonResult<T> {
@@ -303,9 +304,13 @@ async function callGroq(options: LlmGenerateOptions): Promise<LlmTextResult> {
         }>;
     };
 
-    const text = body.choices?.[0]?.message?.content?.trim();
+    const choice = body.choices?.[0];
+    const finishReason = choice?.finish_reason;
+    const text = choice?.message?.content?.trim();
     if (!text) {
-        throw new Error('Groq returned an empty response');
+        throw new Error(
+            `Groq returned an empty response (finish_reason=${finishReason ?? 'unknown'})`
+        );
     }
 
     return {
@@ -313,6 +318,7 @@ async function callGroq(options: LlmGenerateOptions): Promise<LlmTextResult> {
         provider: 'groq',
         model: env.GROQ_MODEL,
         latencyMs: Date.now() - t0,
+        finishReason,
     };
 }
 
@@ -397,13 +403,16 @@ async function callGemini(options: LlmGenerateOptions): Promise<LlmTextResult> {
         );
     }
 
+    const finishReason = candidate?.finishReason;
     const text = candidate?.content?.parts
         ?.map((p) => p.text ?? '')
         .join('')
         .trim();
 
     if (!text) {
-        throw new Error('Gemini returned an empty response');
+        throw new Error(
+            `Gemini returned an empty response (finishReason=${finishReason ?? 'unknown'})`
+        );
     }
 
     return {
@@ -411,6 +420,7 @@ async function callGemini(options: LlmGenerateOptions): Promise<LlmTextResult> {
         provider: 'gemini',
         model: env.GEMINI_MODEL,
         latencyMs: Date.now() - t0,
+        finishReason,
     };
 }
 

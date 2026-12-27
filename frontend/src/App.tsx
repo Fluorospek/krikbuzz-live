@@ -195,7 +195,7 @@ export default function App() {
       );
     }
 
-    return <AskMatchPanel matchId="demo" />;
+    return <AskMatchPanel matchId="demo" scoreboard={stream.scoreboard} />;
   }
 
   return (

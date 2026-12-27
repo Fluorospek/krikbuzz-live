@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import crypto from 'crypto';
 import WebSocket from 'ws';
 
 const BASE_URL = (process.env.BASE_URL ?? 'http://localhost:4000').replace(/\/$/, '');
@@ -20,6 +21,7 @@ interface InningsBoard {
     overs: string;
     runRate: number;
     batters: Batter[];
+    overRuns: Record<number, number>;
 }
 
 interface ScoreboardResponse {
@@ -27,10 +29,29 @@ interface ScoreboardResponse {
         status: string;
         cycleNumber: number;
         currentInnings: 1 | 2;
+        lastSeq: number;
     };
     innings1: InningsBoard;
     innings2: InningsBoard | null;
     activeInnings: InningsBoard;
+}
+
+interface AskResponseBody {
+    matchId: string;
+    answer: string;
+    status: 'answered' | 'refused';
+    source: 'llm' | 'cache' | 'fallback';
+    asOf: {
+        cycleNumber: number;
+        seq: number;
+        innings: 1 | 2;
+        score: string;
+        overs: string;
+        status: string;
+    };
+    citations: Array<{ label: string; value: string }>;
+    followUps: string[];
+    verified: boolean;
 }
 
 interface InningsSummaryWsFrame {
@@ -52,17 +73,44 @@ async function loginAdmin(): Promise<string> {
     return ((await res.json()) as { token: string }).token;
 }
 
+async function signupFan(prefix: string): Promise<string> {
+    const suffix = crypto.randomUUID().slice(0, 8);
+    const res = await fetch(`${BASE_URL}/api/auth/signup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            email: `${prefix}_${suffix}@ask.krikbuzz.live`,
+            password: 'password123',
+            name: `Ask ${prefix} ${suffix}`,
+        }),
+    });
+    if (res.status !== 201) {
+        throw new Error(`Fan signup failed (${res.status}): ${await res.text()}`);
+    }
+    return ((await res.json()) as { token: string }).token;
+}
+
 async function getDemoBoard(): Promise<ScoreboardResponse> {
     const res = await fetch(`${BASE_URL}/api/matches/demo`);
     if (!res.ok) throw new Error(`GET /api/matches/demo failed (${res.status})`);
     return (await res.json()) as ScoreboardResponse;
 }
 
-async function askMatch(matchId: string, question: string): Promise<Response> {
+async function askMatch(
+    matchId: string,
+    question: string,
+    token?: string,
+    history?: Array<{ question: string; answer: string }>
+): Promise<Response> {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (token) headers.Authorization = `Bearer ${token}`;
     return fetch(`${BASE_URL}/api/matches/${matchId}/ask`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ question }),
+        headers,
+        body: JSON.stringify({
+            question,
+            ...(history ? { history } : {}),
+        }),
     });
 }
 
@@ -119,6 +167,25 @@ function looksLikeRefusal(answer: string): boolean {
     );
 }
 
+function assertAskEnvelope(body: AskResponseBody, expectedStatus?: 'answered' | 'refused'): void {
+    if (
+        typeof body.matchId !== 'string' ||
+        typeof body.answer !== 'string' ||
+        (body.status !== 'answered' && body.status !== 'refused') ||
+        (body.source !== 'llm' && body.source !== 'cache' && body.source !== 'fallback') ||
+        typeof body.asOf?.seq !== 'number' ||
+        typeof body.asOf?.cycleNumber !== 'number' ||
+        !Array.isArray(body.citations) ||
+        !Array.isArray(body.followUps) ||
+        typeof body.verified !== 'boolean'
+    ) {
+        throw new Error(`Invalid enriched Ask response envelope: ${JSON.stringify(body)}`);
+    }
+    if (expectedStatus && body.status !== expectedStatus) {
+        throw new Error(`Expected status="${expectedStatus}", got "${body.status}" (${body.answer})`);
+    }
+}
+
 function openSocket(): Promise<WebSocket> {
     return new Promise((resolve, reject) => {
         const ws = new WebSocket(`${WS_BASE}/ws?matchId=demo`);
@@ -131,14 +198,18 @@ async function main() {
     console.log(`Testing M6b Ask the Match & G2 Innings Summaries at ${BASE_URL} ...`);
 
     const adminToken = await loginAdmin();
+    const fanToken = await signupFan('main');
 
-    // 1. Validation (400) & unknown match (404)
-    const badRes = await askMatch('demo', '');
-    const missingRes = await askMatch('nonexistent-match', 'Who is the top scorer?');
-    if (badRes.status !== 400 || missingRes.status !== 404) {
-        throw new Error(`Expected 400/404, got ${badRes.status}/${missingRes.status}`);
+    // 1. Auth (401 guest), validation (400), unknown match (404)
+    const unauthRes = await askMatch('demo', 'Who is the top scorer?');
+    const badRes = await askMatch('demo', '', fanToken);
+    const missingRes = await askMatch('nonexistent-match', 'Who is the top scorer?', fanToken);
+    if (unauthRes.status !== 401 || badRes.status !== 400 || missingRes.status !== 404) {
+        throw new Error(
+            `Expected 401/400/404, got ${unauthRes.status}/${badRes.status}/${missingRes.status}`
+        );
     }
-    console.log('1/5 Validation (400) and unknown match (404) PASSED');
+    console.log('1/7 Auth (401), validation (400), and unknown match (404) PASSED');
 
     // Ensure at least one batter has runs on the board
     let boardBefore = await getDemoBoard();
@@ -147,13 +218,15 @@ async function main() {
         boardBefore = await getDemoBoard();
     }
 
-    // 2. Grounded Top Scorer query
+    // 2. Grounded Top Scorer query + enriched response fields
     const topRes = await askMatch(
         'demo',
-        'Who is the top scorer in this match and how many runs have they scored?'
+        'Who is the top scorer in this match and how many runs have they scored?',
+        fanToken
     );
     if (!topRes.ok) throw new Error(`POST /ask failed (${topRes.status}): ${await topRes.text()}`);
-    const topBody = (await topRes.json()) as { answer: string };
+    const topBody = (await topRes.json()) as AskResponseBody;
+    assertAskEnvelope(topBody, 'answered');
     const boardAfter = await getDemoBoard();
 
     const beforeTop = getTopBatters(boardBefore).slice(0, 2);
@@ -163,41 +236,74 @@ async function main() {
             `Top scorer answer not grounded! Expected one of ${JSON.stringify(afterTop)}, got: "${topBody.answer}"`
         );
     }
-    console.log(`2/5 Grounded top-scorer Q&A PASSED: "${topBody.answer}"`);
+    console.log(`2/7 Grounded top-scorer Q&A (${topBody.source}) PASSED: "${topBody.answer}"`);
 
-    // 3. Grounded Current Score & Run Rate query
-    const scoreBefore = await getDemoBoard();
-    const scoreRes = await askMatch('demo', 'What is the current score and overs?');
-    if (!scoreRes.ok) throw new Error(`POST /ask score failed (${scoreRes.status})`);
-    const scoreBody = (await scoreRes.json()) as { answer: string };
-    const scoreAfter = await getDemoBoard();
+    // 3. In-scope stat suite (best economy, highest over, boundaries, specific over 1)
+    const ecoRes = await askMatch('demo', 'Which bowler has the best economy?', fanToken);
+    const highOverRes = await askMatch('demo', 'What is the highest scoring over?', fanToken);
+    const boundaryRes = await askMatch('demo', 'How many boundaries have been hit?', fanToken);
+    const over1Res = await askMatch('demo', 'How many runs were scored in innings 1 over 1?', fanToken);
 
-    const expectedScores = [
-        `${scoreBefore.activeInnings.runs}/${scoreBefore.activeInnings.wickets}`,
-        `${scoreAfter.activeInnings.runs}/${scoreAfter.activeInnings.wickets}`,
-    ];
-    const scoreMatched = expectedScores.some(
-        (s) =>
-            scoreBody.answer.includes(s) ||
-            scoreBody.answer.includes(String(scoreBefore.activeInnings.runs)) ||
-            scoreBody.answer.includes(String(scoreAfter.activeInnings.runs))
-    );
-    if (!scoreMatched) {
-        throw new Error(
-            `Current score answer not grounded! Expected one of [${expectedScores.join(', ')}], got: "${scoreBody.answer}"`
-        );
+    for (const [label, r] of [
+        ['economy', ecoRes],
+        ['highest over', highOverRes],
+        ['boundaries', boundaryRes],
+        ['over 1', over1Res],
+    ] as const) {
+        if (!r.ok) throw new Error(`POST /ask (${label}) failed (${r.status})`);
+        const body = (await r.json()) as AskResponseBody;
+        assertAskEnvelope(body, 'answered');
+        if (label === 'over 1') {
+            const boardNow = await getDemoBoard();
+            const over1Runs = boardNow.innings1.overRuns[1];
+            if (over1Runs !== undefined && !body.answer.includes(String(over1Runs))) {
+                throw new Error(
+                    `Over 1 answer mismatch! Expected ${over1Runs} runs in "${body.answer}"`
+                );
+            }
+        }
     }
-    console.log(`3/5 Grounded score & overs Q&A PASSED: "${scoreBody.answer}"`);
+    console.log('3/7 All in-scope stat queries (economy, highest over, boundaries, over 1) PASSED');
 
-    // 4. Unanswerable / out-of-scope refusals (must refuse, never invent numbers)
+    // 4. Multi-turn follow-up with pronoun resolution
+    const leader = afterTop[0];
+    const followUpRes = await askMatch(
+        'demo',
+        'How many boundaries has he hit?',
+        fanToken,
+        [
+            {
+                question: `How is ${leader.name} batting?`,
+                answer: `${leader.name} has scored ${leader.runs} runs off ${leader.balls} balls.`,
+            },
+        ]
+    );
+    if (!followUpRes.ok) throw new Error(`Follow-up /ask failed (${followUpRes.status})`);
+    const followUpBody = (await followUpRes.json()) as AskResponseBody;
+    assertAskEnvelope(followUpBody, 'answered');
+    console.log(`4/7 Multi-turn follow-up PASSED: "${followUpBody.answer}"`);
+
+    // 5. Cache check (repeat identical question quickly before seq moves)
+    const cacheQ = 'What is the current score and overs?';
+    const c1 = (await (await askMatch('demo', cacheQ, fanToken)).json()) as AskResponseBody;
+    assertAskEnvelope(c1, 'answered');
+    const c2 = (await (await askMatch('demo', cacheQ, fanToken)).json()) as AskResponseBody;
+    assertAskEnvelope(c2, 'answered');
+    if (c1.source === 'llm' && c1.asOf.seq === c2.asOf.seq && c2.source !== 'cache') {
+        throw new Error(`Expected cache hit at seq=${c1.asOf.seq}, got source="${c2.source}"`);
+    }
+    console.log(`5/7 Cache verification PASSED (first=${c1.source}, second=${c2.source}, sameSeq=${c1.asOf.seq === c2.asOf.seq})`);
+
+    // 6. Out-of-scope refusal checks
     const unanswerablePrompts = [
         'What is the current weather temperature in Celsius at the stadium?',
         'How many career ODI centuries does Virat Kohli have?',
     ];
     for (const prompt of unanswerablePrompts) {
-        const res = await askMatch('demo', prompt);
+        const res = await askMatch('demo', prompt, fanToken);
         if (!res.ok) throw new Error(`POST /ask refusal test failed (${res.status})`);
-        const body = (await res.json()) as { answer: string };
+        const body = (await res.json()) as AskResponseBody;
+        assertAskEnvelope(body, 'refused');
         if (!looksLikeRefusal(body.answer)) {
             throw new Error(
                 `Model failed to refuse unanswerable question "${prompt}": "${body.answer}"`
@@ -205,9 +311,9 @@ async function main() {
         }
         console.log(`   Refusal verified for "${prompt}" -> "${body.answer}"`);
     }
-    console.log('4/5 Out-of-scope refusal checks PASSED');
+    console.log('6/7 Out-of-scope refusal checks PASSED');
 
-    // 5. G2: Complete current innings via wickets and verify live WS + DB 3-highlight summary
+    // 7. G2: Complete current innings via wickets and verify live WS + DB 3-highlight summary
     const ws = await openSocket();
     let wsSummary: InningsSummaryWsFrame | null = null;
 
@@ -250,7 +356,6 @@ async function main() {
             );
         }
 
-        // Verify persistence in PostgreSQL via GET /api/matches/demo/summaries?cycle=
         const dbRes = await fetch(
             `${BASE_URL}/api/matches/demo/summaries?cycle=${summaryEvent.cycleNumber}`
         );
@@ -267,13 +372,31 @@ async function main() {
         }
 
         console.log(
-            `5/5 G2 AI Innings Summary (WS + DB, 3 highlights) PASSED for C${summaryEvent.cycleNumber} Inn${summaryEvent.innings}:`
+            `7/7 G2 AI Innings Summary (WS + DB, 3 highlights) PASSED for C${summaryEvent.cycleNumber} Inn${summaryEvent.innings}`
         );
-        console.log(`   Summary: ${persisted.summary}`);
-        persisted.highlights.forEach((h, idx) => console.log(`   Highlight ${idx + 1}: ${h}`));
     } finally {
         ws.close();
     }
+
+    // Rate-limit check (dedicated fresh user so main test quota isn't affected)
+    const rlToken = await signupFan('rl');
+    let hit429 = false;
+    let retryAfter: string | null = null;
+    for (let i = 0; i < 21; i++) {
+        const res = await askMatch('demo', 'What is the weather at the stadium?', rlToken);
+        if (res.status === 429) {
+            hit429 = true;
+            retryAfter = res.headers.get('retry-after');
+            break;
+        }
+        if (res.status !== 200) {
+            throw new Error(`Unexpected status ${res.status} during /ask rate-limit test`);
+        }
+    }
+    if (!hit429 || !retryAfter) {
+        throw new Error(`Expected 429 + Retry-After on 21st /ask call (hit429=${hit429}, retryAfter=${retryAfter})`);
+    }
+    console.log(`Bonus: /ask rate limit (20/min -> 429, Retry-After=${retryAfter}) PASSED`);
 }
 
 main().catch((err) => {

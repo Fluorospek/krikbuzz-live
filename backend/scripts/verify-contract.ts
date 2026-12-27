@@ -834,8 +834,18 @@ async function main() {
         }
     });
 
-    // 9. M6b SQL-Grounded "Ask the Match" & Strict Refusal
-    await runCheck('M6b', 'SQL-grounded Ask the Match & out-of-scope refusal', async () => {
+    // 9. M6b SQL-Grounded "Ask the Match" & Strict Refusal (Authenticated)
+    await runCheck('M6b', 'Auth-gated SQL-grounded Ask the Match & out-of-scope refusal', async () => {
+        const askFan = await signupFan('AskFan');
+
+        // Unauthenticated requests must be rejected with 401
+        const unauthRes = await fetch(`${BASE_URL}/api/matches/demo/ask`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ question: 'Who is the top scorer?' }),
+        });
+        assert(unauthRes.status === 401, `Unauth POST /ask expected 401, got ${unauthRes.status}`);
+
         let boardBefore = await getDemoScoreboard();
         const allBattersBefore = [
             ...boardBefore.innings1.batters,
@@ -850,7 +860,10 @@ async function main() {
         const ask = (question: string) =>
             fetch(`${BASE_URL}/api/matches/demo/ask`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: {
+                    Authorization: `Bearer ${askFan.token}`,
+                    'Content-Type': 'application/json',
+                },
                 body: JSON.stringify({ question }),
             });
 

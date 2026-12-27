@@ -6,7 +6,7 @@ A real-time, mobile-first cricket match centre powered by native WebSockets, Red
 
 * **Live URL:** `https://krikbuzz-live-production-1ed14b9b.up.railway.app/`
 * **Always-Live Match ID:** `demo` (real Cricsheet T20 match replay ticking every ~2.8 seconds and looping continuously)
-* **Guest Access:** Open the live link directly to watch the scoreboard, commentary, scorecard, leaderboard, and **Ask the Match**. Sign up as a fan in one click to predict overs and join fan chat.
+* **Guest Access:** Open the live link directly to watch the scoreboard, commentary, scorecard, and leaderboard. Sign up as a fan in one click to predict overs, join fan chat, and use **Ask the Match**.
 
 ---
 
@@ -109,7 +109,7 @@ krikbuzz-live/
 | `GET` | `/api/matches/:id/leaderboard` | Optional | Live cycle leaderboard (`+ myPredictions` when authenticated) |
 | `GET` | `/api/matches/:id/chat` | Public | Latest chat messages (chronological) |
 | `POST` | `/api/matches/:id/chat` | Bearer | `{ text }` -> `201` (rate-limited `5/10s` -> `429`, AI-moderated -> `422`) |
-| `POST` | `/api/matches/:id/ask` | Optional | `{ question }` -> `{ "answer": "..." }` grounded strictly in stored SQL match data |
+| `POST` | `/api/matches/:id/ask` | Bearer | `{ question, history? }` -> `{ matchId, answer, status, source, asOf, citations, followUps, verified }` (rate-limited `20/min` -> `429`, grounded strictly in stored SQL match data) |
 | `GET` | `/api/matches/:id/summaries` | Public | Persisted AI innings summaries with 3 highlights |
 
 ### WebSocket Stream

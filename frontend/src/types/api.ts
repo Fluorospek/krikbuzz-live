@@ -187,6 +187,36 @@ export interface ChatMessageRecord {
     createdAt: string;
 }
 
+export interface AskCitation {
+    label: string;
+    value: string;
+}
+
+export interface AskMatchAsOf {
+    cycleNumber: number;
+    seq: number;
+    innings: 1 | 2;
+    score: string;
+    overs: string;
+    status: MatchStatus;
+}
+
+export interface AskHistoryTurn {
+    question: string;
+    answer: string;
+}
+
+export interface AskMatchResponse {
+    matchId: string;
+    answer: string;
+    status: 'answered' | 'refused';
+    source: 'llm' | 'cache' | 'fallback';
+    asOf: AskMatchAsOf;
+    citations: AskCitation[];
+    followUps: string[];
+    verified: boolean;
+}
+
 export type WsServerEvent =
     | {
         type: 'ball';

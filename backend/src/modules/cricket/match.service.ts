@@ -435,7 +435,13 @@ export async function getMatchMeta(matchId: string): Promise<MatchMeta> {
     return mapMatchRow(row);
 }
 
-export async function getMatchScoreboard(matchId: string): Promise<MatchScoreboard> {
+export interface MatchSnapshot {
+    match: MatchMeta;
+    cycleBalls: BallRecord[];
+    scoreboard: MatchScoreboard;
+}
+
+export async function getMatchSnapshot(matchId: string): Promise<MatchSnapshot> {
     const match = await getMatchMeta(matchId);
     const ballsRes = await pool.query<BallRow>(
         `SELECT * FROM balls
@@ -443,8 +449,18 @@ export async function getMatchScoreboard(matchId: string): Promise<MatchScoreboa
         ORDER BY seq ASC`,
         [matchId, match.cycleNumber]
     );
+    const cycleBalls = ballsRes.rows.map(mapBallRow);
 
-    return computeMatchScoreboard(match, ballsRes.rows.map(mapBallRow));
+    return {
+        match,
+        cycleBalls,
+        scoreboard: computeMatchScoreboard(match, cycleBalls),
+    };
+}
+
+export async function getMatchScoreboard(matchId: string): Promise<MatchScoreboard> {
+    const snapshot = await getMatchSnapshot(matchId);
+    return snapshot.scoreboard;
 }
 
 export async function listMatchesWithScoreboards(): Promise<MatchScoreboard[]> {
