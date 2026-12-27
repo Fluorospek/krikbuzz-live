@@ -35,6 +35,12 @@ app.use(
     cors({
         origin: env.CORS_ORIGIN === '*' ? true : env.CORS_ORIGIN.split(','),
         credentials: true,
+        exposedHeaders: [
+            'Retry-After',
+            'X-RateLimit-Limit',
+            'X-RateLimit-Remaining',
+            'X-RateLimit-Reset',
+        ],
     })
 );
 app.use(express.json({ limit: '100kb' }));
@@ -120,15 +126,25 @@ app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
     }
 
     if (err instanceof AppError) {
-        if (
-            err.statusCode === 429 &&
-            err.details &&
-            typeof (err.details as { retryAfterSeconds?: unknown }).retryAfterSeconds === 'number'
-        ) {
-            res.setHeader(
-                'Retry-After',
-                String((err.details as { retryAfterSeconds: number }).retryAfterSeconds)
-            );
+        if (err.statusCode === 429 && err.details && typeof err.details === 'object') {
+            const d = err.details as {
+                retryAfterSeconds?: unknown;
+                limit?: unknown;
+                remaining?: unknown;
+                resetAtEpochSec?: unknown;
+            };
+            if (typeof d.retryAfterSeconds === 'number') {
+                res.setHeader('Retry-After', String(d.retryAfterSeconds));
+            }
+            if (typeof d.limit === 'number') {
+                res.setHeader('X-RateLimit-Limit', String(d.limit));
+            }
+            if (typeof d.remaining === 'number') {
+                res.setHeader('X-RateLimit-Remaining', String(d.remaining));
+            }
+            if (typeof d.resetAtEpochSec === 'number') {
+                res.setHeader('X-RateLimit-Reset', String(d.resetAtEpochSec));
+            }
         }
 
         res.status(err.statusCode).json({

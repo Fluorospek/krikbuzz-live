@@ -12,6 +12,8 @@
     "start": "node dist/index.js",
     "migrate": "tsx src/db/migrate.ts",
     "typecheck": "tsc --noEmit",
+    "verify:chat": "tsx src/modules/chat/verify-chat.ts",
+    "verify:moderation": "tsx src/modules/ai/verify-moderation.ts",
     "verify:contract": "tsx scripts/verify-contract.ts"
   },
   "dependencies": {

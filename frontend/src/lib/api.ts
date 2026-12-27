@@ -37,6 +37,7 @@ interface RequestOptions {
     body?: unknown;
     token?: string | null;
     signal?: AbortSignal;
+    onResponse?: (res: Response) => void;
 }
 
 export async function apiRequest<T>(
@@ -61,6 +62,8 @@ export async function apiRequest<T>(
         body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
         signal: options.signal,
     });
+
+    options.onResponse?.(res);
 
     const text = await res.text();
     let parsed: Record<string, unknown> | null = null;

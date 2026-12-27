@@ -18,6 +18,21 @@ export interface WsCommentaryEvent {
     commentary: string;
 }
 
+export type ChatReactionEmoji = '🔥' | '👏' | '😱' | '😂' | '🏏' | '💔';
+
+export interface ChatReactionSummary {
+    emoji: ChatReactionEmoji;
+    count: number;
+    reactedByMe?: boolean;
+}
+
+export interface ChatReplyPreview {
+    id: string;
+    userName: string;
+    textPreview: string;
+    isDeleted: boolean;
+}
+
 export interface WsChatEvent {
     type: 'chat';
     matchId: string;
@@ -25,9 +40,25 @@ export interface WsChatEvent {
         id: string;
         userId: string;
         userName: string;
+        userRole?: 'fan' | 'admin';
         text: string;
         createdAt: string;
+        replyTo?: ChatReplyPreview | null;
+        reactions?: ChatReactionSummary[];
     };
+}
+
+export interface WsChatDeletedEvent {
+    type: 'chat_deleted';
+    matchId: string;
+    messageId: string;
+}
+
+export interface WsChatReactionEvent {
+    type: 'chat_reaction';
+    matchId: string;
+    messageId: string;
+    reactions: Array<{ emoji: ChatReactionEmoji; count: number }>;
 }
 
 export interface WsLeaderboardEvent {
@@ -82,6 +113,8 @@ export type WsServerEvent =
     | WsBallEvent
     | WsCommentaryEvent
     | WsChatEvent
+    | WsChatDeletedEvent
+    | WsChatReactionEvent
     | WsLeaderboardEvent
     | WsInningsSummaryEvent
     | WsMatchResetEvent;

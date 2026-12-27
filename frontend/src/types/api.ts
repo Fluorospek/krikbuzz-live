@@ -178,13 +178,39 @@ export interface LeaderboardResponse {
     myPredictions: PredictionRecord[];
 }
 
+export type ChatReactionEmoji = '🔥' | '👏' | '😱' | '😂' | '🏏' | '💔';
+
+export interface ChatReactionSummary {
+    emoji: ChatReactionEmoji;
+    count: number;
+    reactedByMe?: boolean;
+}
+
+export interface ChatReplyPreview {
+    id: string;
+    userName: string;
+    textPreview: string;
+    isDeleted: boolean;
+}
+
 export interface ChatMessageRecord {
     id: string;
     matchId?: string;
     userId: string;
     userName: string;
+    userRole?: UserRole;
     text: string;
     createdAt: string;
+    replyTo?: ChatReplyPreview | null;
+    reactions?: ChatReactionSummary[];
+}
+
+export interface ChatListResponse {
+    matchId: string;
+    messages: ChatMessageRecord[];
+    hasMore: boolean;
+    oldestId: string | null;
+    newestId: string | null;
 }
 
 export interface AskCitation {
@@ -236,6 +262,17 @@ export type WsServerEvent =
         type: 'chat';
         matchId: string;
         message: ChatMessageRecord;
+    }
+    | {
+        type: 'chat_deleted';
+        matchId: string;
+        messageId: string;
+    }
+    | {
+        type: 'chat_reaction';
+        matchId: string;
+        messageId: string;
+        reactions: Array<{ emoji: ChatReactionEmoji; count: number }>;
     }
     | {
         type: 'leaderboard';

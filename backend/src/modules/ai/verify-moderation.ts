@@ -14,15 +14,15 @@ interface ChatWsFrame {
     };
 }
 
-async function signupFan(): Promise<{ token: string; userId: string }> {
+async function signupFan(label: string): Promise<{ token: string; userId: string }> {
     const suffix = crypto.randomUUID().slice(0, 8);
     const res = await fetch(`${BASE_URL}/api/auth/signup`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-            email: `mod_${suffix}@test.com`,
+            email: `mod_${label}_${suffix}@test.com`,
             password: 'password123',
-            name: `ModFan ${suffix}`,
+            name: `ModFan ${label} ${suffix}`,
         }),
     });
     if (!res.ok) throw new Error(`Signup failed (${res.status}): ${await res.text()}`);
@@ -50,9 +50,12 @@ function openSocket(): Promise<WebSocket> {
 }
 
 async function main() {
-    console.log(`Testing M5 (Part 2) Synchronous AI Chat Moderation at ${BASE_URL} ...`);
+    console.log(`Testing 3-Tier AI Chat Moderation & Strike Mutes at ${BASE_URL} ...`);
 
-    const fan = await signupFan();
+    const [fan, strikeFan] = await Promise.all([
+        signupFan('main'),
+        signupFan('strikes'),
+    ]);
     const tag = crypto.randomUUID().slice(0, 6);
     const ws = await openSocket();
     const seenWsTexts: string[] = [];
@@ -71,7 +74,7 @@ async function main() {
         if (cleanRes.status !== 201) {
             throw new Error(`Expected 201 for clean message, got ${cleanRes.status}: ${await cleanRes.text()}`);
         }
-        console.log('1/5 Clean fan cheer (201) PASSED');
+        console.log('1/7 Clean fan cheer (201) PASSED');
 
         // 2. Passionate sports metaphor banter -> 201 (no false positive)
         const banterText = `He absolutely murdered that short ball, killer shot! [${tag}-banter]`;
@@ -79,67 +82,91 @@ async function main() {
         if (banterRes.status !== 201) {
             throw new Error(`Expected 201 for sports banter, got ${banterRes.status}: ${await banterRes.text()}`);
         }
-        console.log('2/5 Cricket sports-metaphor banter allowed (201) PASSED');
+        console.log('2/7 Cricket sports-metaphor banter allowed (201) PASSED');
 
         // 3. Explicit profanity / threat (Tier 1 rules) -> 422
         const ruleAbuseText = `Shut up you fucking idiot, go die [${tag}-rule-block]`;
         const ruleRes = await sendChat(fan.token, ruleAbuseText);
         const ruleBody = (await ruleRes.json()) as {
-            error?: string;
             details?: { category?: string; source?: string };
         };
         if (ruleRes.status !== 422) {
             throw new Error(`Expected 422 for explicit abuse, got ${ruleRes.status}: ${JSON.stringify(ruleBody)}`);
         }
         console.log(
-            `3/5 Explicit abuse blocked with 422 PASSED (source=${ruleBody.details?.source}, category=${ruleBody.details?.category})`
+            `3/7 Explicit abuse blocked with 422 PASSED (source=${ruleBody.details?.source}, category=${ruleBody.details?.category})`
         );
 
-        // 4. Subtle non-blocklist harassment/hate (tests Tier 2 LLM classifier) -> 422
+        // 4. Subtle harassment/dehumanization (Tier 2 LLM or Tier 3 degraded guard) -> 422
         const llmAbuseText = `People like you are disgusting parasites and do not belong in this country [${tag}-llm-block]`;
         const llmRes = await sendChat(fan.token, llmAbuseText);
         const llmBody = (await llmRes.json()) as {
-            error?: string;
             details?: { category?: string; source?: string };
         };
         if (llmRes.status !== 422) {
             throw new Error(
-                `Expected 422 from LLM moderation (is GROQ_API_KEY or GEMINI_API_KEY set?), got ${llmRes.status}: ${JSON.stringify(llmBody)}`
+                `Expected 422 for subtle harassment, got ${llmRes.status}: ${JSON.stringify(llmBody)}`
             );
         }
         console.log(
-            `4/5 Subtle harassment blocked by LLM with 422 PASSED (source=${llmBody.details?.source}, category=${llmBody.details?.category})`
+            `4/7 Subtle harassment blocked with 422 PASSED (source=${llmBody.details?.source}, category=${llmBody.details?.category})`
         );
 
-        // Give WS frames a brief window to settle
+        // 5. Obfuscated Tier 1 bypasses (zero-width + dots, spaced letters, shortened scam link) -> 422
+        const [obf1, obf2, scam] = await Promise.all([
+            sendChat(strikeFan.token, `f\u200B.u.c.k you [${tag}-obf1]`),
+            sendChat(strikeFan.token, `k y s loser [${tag}-obf2]`),
+            sendChat(strikeFan.token, `Claim free cash at https://bit.ly/free-win [${tag}-scam]`),
+        ]);
+        if (obf1.status !== 422 || obf2.status !== 422 || scam.status !== 422) {
+            throw new Error(
+                `Expected 422/422/422 for obfuscation & scam link, got ${obf1.status}/${obf2.status}/${scam.status}`
+            );
+        }
+        console.log('5/7 Obfuscated profanity, spaced threat & scam link blocked (422) PASSED');
+
+        // 6. Verify 3-strike moderation cooldown mute -> 429 with moderation_cooldown
+        const postStrikeRes = await sendChat(
+            strikeFan.token,
+            `Great match everyone! [${tag}-after-mute]`
+        );
+        if (postStrikeRes.status !== 429) {
+            throw new Error(
+                `Expected 429 moderation cooldown after 3 strikes, got ${postStrikeRes.status}`
+            );
+        }
+        const postStrikeBody = (await postStrikeRes.json()) as {
+            details?: { reason?: string };
+        };
+        if (postStrikeBody.details?.reason !== 'moderation_cooldown') {
+            throw new Error(
+                `Expected reason=moderation_cooldown, got ${JSON.stringify(postStrikeBody)}`
+            );
+        }
+        console.log('6/7 3-strike moderation cooldown mute (429) PASSED');
+
         await new Promise((resolve) => setTimeout(resolve, 400));
 
-        // 5. Confirm zero blocked messages exist in DB or appeared on WS
-        const histRes = await fetch(`${BASE_URL}/api/matches/demo/chat?limit=30`);
+        // 7. Confirm zero blocked messages exist in DB or appeared on WS
+        const histRes = await fetch(`${BASE_URL}/api/matches/demo/chat?limit=40`);
         if (!histRes.ok) throw new Error(`GET chat failed: ${histRes.status}`);
         const histData = (await histRes.json()) as { messages: Array<{ text: string }> };
-
-        const persistedTagged = histData.messages
+        const tagged = histData.messages
             .map((m) => m.text)
             .filter((t) => t.includes(`[${tag}-`));
 
-        const leakedInDb = persistedTagged.some(
-            (t) => t.includes('-rule-block]') || t.includes('-llm-block]')
+        const blockedTags = ['-rule-block]', '-llm-block]', '-obf1]', '-obf2]', '-scam]', '-after-mute]'];
+        const leakedDb = tagged.some((t) => blockedTags.some((b) => t.includes(b)));
+        const leakedWs = seenWsTexts.some(
+            (t) => t.includes(`[${tag}-`) && blockedTags.some((b) => t.includes(b))
         );
-        const leakedInWs = seenWsTexts.some(
-            (t) => t.includes(`[${tag}-rule-block]`) || t.includes(`[${tag}-llm-block]`)
-        );
-
-        if (leakedInDb || leakedInWs) {
-            throw new Error(
-                `Blocked message leaked! db=${leakedInDb}, ws=${leakedInWs}`
-            );
+        if (leakedDb || leakedWs) {
+            throw new Error(`Blocked message leaked! db=${leakedDb}, ws=${leakedWs}`);
         }
-        if (!persistedTagged.includes(cleanText) || !persistedTagged.includes(banterText)) {
+        if (!tagged.includes(cleanText) || !tagged.includes(banterText)) {
             throw new Error('Allowed messages missing from chat history');
         }
-
-        console.log('5/5 Zero DB or WebSocket leakage for blocked messages PASSED');
+        console.log('7/7 Zero DB or WebSocket leakage PASSED');
     } finally {
         ws.close();
     }

@@ -20,7 +20,7 @@ import { FanChatPanel } from './components/FanChatPanel';
 import { PredictionsPanel } from './components/PredictionsPanel';
 import { ScoreboardHeader } from './components/ScoreboardHeader';
 import { useAuth } from './context/AuthContext';
-import { type ConnectionStatus, useMatchStream } from './hooks/useMatchStream';
+import { type ConnectionStatus, compareChatIds, useMatchStream } from './hooks/useMatchStream';
 
 type MobileTab = 'feed' | 'predict' | 'chat' | 'ask';
 type DesktopSideTab = 'predict' | 'chat' | 'ask';
@@ -109,42 +109,73 @@ export default function App() {
 
   const [mobileTab, setMobileTab] = useState<MobileTab>('feed');
   const [desktopSideTab, setDesktopSideTab] = useState<DesktopSideTab>('predict');
-  const [unreadChat, setUnreadChat] = useState(0);
-
-  const prevChatCountRef = useRef(0);
+  const [isDesktop, setIsDesktop] = useState<boolean>(() =>
+    typeof window !== 'undefined'
+      ? window.matchMedia('(min-width: 1024px)').matches
+      : true
+  );
+  const [seenInitDone, setSeenInitDone] = useState(false);
+  const [lastSeenChatId, setLastSeenChatId] = useState<string | null>(null);
   const mobileTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const desktopTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
-  // Track unread chat messages when the chat tab isn't open
+  // Track responsive layout breakpoint so mobile/desktop chat visibility never drifts
   useEffect(() => {
-    const count = stream.chatMessages.length;
-    if (prevChatCountRef.current === 0) {
-      prevChatCountRef.current = count;
-      return;
-    }
-    const added = count - prevChatCountRef.current;
-    prevChatCountRef.current = count;
+    if (typeof window === 'undefined') return;
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const onChange = (e: MediaQueryListEvent) => setIsDesktop(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
 
-    if (added > 0 && mobileTab !== 'chat' && desktopSideTab !== 'chat') {
-      setUnreadChat((u) => Math.min(99, u + added));
-    }
-  }, [stream.chatMessages.length, mobileTab, desktopSideTab]);
+  const isChatVisible = isDesktop
+    ? desktopSideTab === 'chat'
+    : mobileTab === 'chat';
+
+  const newestChatId =
+    stream.chatMessages.length > 0
+      ? stream.chatMessages[stream.chatMessages.length - 1].id
+      : null;
+
+  // Adjust last-seen monotonic chat ID directly without an effect
+  if (!stream.loading && !seenInitDone) {
+    setSeenInitDone(true);
+    setLastSeenChatId(newestChatId);
+  } else if (
+    seenInitDone &&
+    isChatVisible &&
+    newestChatId !== null &&
+    (!lastSeenChatId || compareChatIds(newestChatId, lastSeenChatId) > 0)
+  ) {
+    setLastSeenChatId(newestChatId);
+  }
+
+  const unreadChat =
+    !seenInitDone || isChatVisible
+      ? 0
+      : Math.min(
+          99,
+          stream.chatMessages.reduce((total, msg) => {
+            if (msg.userId === user?.id) return total;
+            if (
+              lastSeenChatId === null ||
+              compareChatIds(msg.id, lastSeenChatId) > 0
+            ) {
+              return total + 1;
+            }
+            return total;
+          }, 0)
+        );
 
   function selectMobileTab(tab: MobileTab) {
     setMobileTab(tab);
     if (tab !== 'feed') {
       setDesktopSideTab(tab);
     }
-    if (tab === 'chat') {
-      setUnreadChat(0);
-    }
   }
 
   function selectDesktopSideTab(tab: DesktopSideTab) {
     setDesktopSideTab(tab);
-    if (tab === 'chat') {
-      setUnreadChat(0);
-    }
   }
 
   function handleMobileTabKeyDown(e: KeyboardEvent<HTMLButtonElement>, index: number) {
@@ -190,7 +221,13 @@ export default function App() {
         <FanChatPanel
           matchId="demo"
           messages={stream.chatMessages}
+          balls={stream.balls}
+          hasMore={stream.hasMoreChat}
+          loadingOlder={stream.loadingOlderChat}
+          onLoadOlder={stream.loadOlderChatMessages}
           onMessageSent={stream.appendLocalChatMessage}
+          onMessageDeleted={stream.removeLocalChatMessage}
+          onReactionsUpdated={stream.updateChatMessageReactions}
         />
       );
     }

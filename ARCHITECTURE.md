@@ -164,15 +164,25 @@ When `publishMatchEvent(matchId, event)` runs on Instance A:
 ## 6. Fan Chat, Atomic Rate Limiting & AI Pipeline (M5, M6, G2)
 
 ### Chat Write Pipeline (`POST /api/matches/:id/chat`)
-Requests pass through four ordered gates so spam floods never burn LLM tokens and abusive messages never touch storage or WebSockets:
-1. **Auth & match validation:** Verify Bearer JWT (`401`) and match existence (`404`).
-2. **Atomic Redis sliding-window rate limiter (`chat.ratelimit.ts`):** Executes a single Lua script on `krikbuzz:rl:chat:{matchId}:{userId}` using a Redis `ZSET` and Redis's own server clock (`TIME`) to enforce **5 messages per 10,000 ms** atomically across concurrent requests and multiple replicas. Exceeding the limit returns HTTP `429` with a computed `Retry-After` header.
-3. **Synchronous 2-tier AI moderation (`moderation.service.ts`):**
-   * *Tier 1 (sub-ms rules):* Normalized regex filter catches explicit slurs, profanity, and violent threats immediately.
-   * *Tier 2 (synchronous LLM JSON classifier):* Runs at `temperature: 0` with explicit allowance for cricket sports metaphors (*"killed that delivery"*, *"murdered that ball"*) while flagging personal harassment, hate speech, and dehumanizing insults. Gemini `SAFETY` blocks are caught via `LlmSafetyBlockError` and treated as blocked.
-   * *Tier 3 (degraded-mode fallback):* If the LLM is rate-limited or unreachable, a secondary harassment guard runs instead of blindly failing open.
-   * Blocked messages return **HTTP `422`** immediately with zero database insert or WebSocket broadcast.
-4. **Persistence & Pub/Sub fan-out:** Accepted messages insert into `chat_messages` and broadcast via `publishMatchEvent(..., { type: 'chat', ... })`.
+Requests pass through ordered gates so spam floods never burn LLM tokens, flaky retries never duplicate messages, and abusive messages never touch storage or WebSockets:
+1. **Auth, sanitization & idempotency:** Verify Bearer JWT (`401`), strip invisible/BiDi/control characters in Zod (`400`), verify match existence (`404`), and return existing active messages for matching `clientMessageId` without consuming quota (`200`; `410` if soft-deleted by an admin).
+2. **Fail-closed Redis guards (`503` on Redis outage, `chat.ratelimit.ts`):**
+   * Active mute check (`krikbuzz:mute:chat:{matchId}:{userId}`, `429`).
+   * Atomic dual sliding-window Lua script enforcing **5 msgs / 10s per match** and **15 msgs / 10s globally per user** using Redis server `TIME`, returning `Retry-After` and `X-RateLimit-*` headers on both `201` and `429`.
+   * Exact-duplicate normalized text throttle (**15s** window per user per match, `429`).
+3. **Synchronous 3-tier AI moderation (`moderation.service.ts`):**
+   * *Tier 1 (sub-ms rules):* `NFKC`, diacritic/invisible stripping, expanded leetspeak mapping, and collapsed obfuscation checks catch explicit threats, slurs, profanity, and scam/shortened URLs.
+   * *Best-effort verdict cache:* SHA-256 keyed Redis cache (`15m` TTL) for prior LLM verdicts only.
+   * *Tier 2 (synchronous LLM JSON classifier):* Sends fan text as JSON payload (`maxTokens: 512`, `temperature: 0`), allowing cricket sports metaphors while blocking personal harassment, hate speech, profanity, and scams. Gemini `SAFETY` blocks are caught via `LlmSafetyBlockError`.
+   * *Tier 3 (degraded-mode fallback):* Runs only when the LLM is unconfigured, in cooldown, or errors out—catching dehumanization, exclusion, threats, and external links while keeping cricket metaphors allowed.
+   * Blocked messages return **HTTP `422`** with zero DB insert or WS broadcast and record moderation strikes (**3 blocks in 60s → 60s temporary mute**).
+4. **Single-CTE persistence & Pub/Sub fan-out:** Accepted messages insert into `chat_messages` joined against `users` for fresh `userName`/`userRole` (plus optional `replyTo` preview) and broadcast `{ type: 'chat', ... }` via `publishMatchEvent`.
+
+### Pagination, Reactions & Admin Moderation Ops
+* **Cursor pagination (`GET /api/matches/:id/chat`):** Deterministic monotonic `id` cursors (`beforeId` / `afterId`, `hasMore`, `oldestId`, `newestId`) with `optionalAuth` enriching per-user `reactedByMe` flags in a single batched `chat_reactions` query.
+* **Emoji reactions (`POST /api/matches/:id/chat/:messageId/reactions`):** Atomic toggle over 6 single-codepoint emojis (`🔥`, `👏`, `😱`, `😂`, `🏏`, `💔`), rate-limited (`20 / 10s`, fail-closed `503`), broadcast via `chat_reaction` WS events without leaking `reactedByMe`.
+* **Admin-only delete & mute:** `DELETE /api/matches/:id/chat/:messageId` (`requireRole('admin')`) soft-deletes rows and broadcasts `chat_deleted` so clients remove the message and scrub child reply previews; `POST`/`DELETE /api/matches/:id/chat/mutes` manage temporary Redis mutes (`60..86400s`).
+* **Frontend timeline:** `FanChatPanel` groups consecutive messages with deterministic colored initials avatars and interleaves wicket/end-of-over divider chips from live `balls` without persisting extra rows.
 
 ### Non-Blocking AI Ball Commentary (M6a)
 * `commentary.service.ts` attaches a fire-and-forget listener to `ball_recorded` so commentary generation never adds latency to HTTP `/simulate` or WebSocket `ball` delivery.

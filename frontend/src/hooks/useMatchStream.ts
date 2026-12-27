@@ -2,7 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiRequest } from '../lib/api';
 import type {
     BallRecord,
+    ChatListResponse,
     ChatMessageRecord,
+    ChatReactionSummary,
     InningsSummaryRecord,
     LeaderboardEntry,
     LeaderboardResponse,
@@ -31,6 +33,8 @@ export interface MatchStreamState {
     scoreboard: MatchScoreboard | null;
     balls: BallRecord[];
     chatMessages: ChatMessageRecord[];
+    hasMoreChat: boolean;
+    loadingOlderChat: boolean;
     leaderboard: LeaderboardEntry[];
     myPredictions: PredictionRecord[];
     summaries: InningsSummaryRecord[];
@@ -43,13 +47,138 @@ export interface MatchStreamState {
     error: string | null;
     retry: () => void;
     refreshLeaderboard: () => Promise<void>;
+    loadOlderChatMessages: () => Promise<void>;
     addLocalPrediction: (prediction: PredictionRecord) => void;
     appendLocalChatMessage: (message: ChatMessageRecord) => void;
+    removeLocalChatMessage: (messageId: string) => void;
+    updateChatMessageReactions: (
+        messageId: string,
+        reactions: ChatReactionSummary[]
+    ) => void;
 }
 
 const MAX_CHAT_MESSAGES = 150;
 const BASE_BACKOFF_MS = 1000;
 const MAX_BACKOFF_MS = 10_000;
+
+export function compareChatIds(a: string, b: string): number {
+    try {
+        const diff = BigInt(a) - BigInt(b);
+        if (diff < BigInt(0)) return -1;
+        if (diff > BigInt(0)) return 1;
+        return 0;
+    } catch {
+        return a.localeCompare(b);
+    }
+}
+
+function mergeChatMessages(
+    prev: ChatMessageRecord[],
+    incomingList: ChatMessageRecord[],
+    maxCap: number | null = MAX_CHAT_MESSAGES
+): ChatMessageRecord[] {
+    if (incomingList.length === 0) return prev;
+
+    const byId = new Map<string, ChatMessageRecord>();
+    for (const msg of prev) {
+        byId.set(msg.id, msg);
+    }
+
+    let changed = false;
+    for (const incoming of incomingList) {
+        const existing = byId.get(incoming.id);
+        if (!existing) {
+            byId.set(incoming.id, incoming);
+            changed = true;
+            continue;
+        }
+
+        // Preserve existing per-user reactedByMe flag when incoming frame omits it
+        const mergedReactions =
+            incoming.reactions !== undefined
+                ? incoming.reactions.map((r) => {
+                      const prevMatch = existing.reactions?.find(
+                          (e) => e.emoji === r.emoji
+                      );
+                      return {
+                          ...r,
+                          reactedByMe:
+                              r.reactedByMe !== undefined
+                                  ? r.reactedByMe
+                                  : prevMatch?.reactedByMe ?? false,
+                      };
+                  })
+                : existing.reactions;
+
+        byId.set(incoming.id, {
+            ...existing,
+            ...incoming,
+            reactions: mergedReactions,
+        });
+        changed = true;
+    }
+
+    if (!changed) return prev;
+
+    const sorted = Array.from(byId.values()).sort((a, b) =>
+        compareChatIds(a.id, b.id)
+    );
+    if (maxCap !== null && sorted.length > maxCap) {
+        return sorted.slice(sorted.length - maxCap);
+    }
+    return sorted;
+}
+
+function applyChatDeleted(
+    prev: ChatMessageRecord[],
+    messageId: string
+): ChatMessageRecord[] {
+    let changed = false;
+    const next: ChatMessageRecord[] = [];
+    for (const msg of prev) {
+        if (msg.id === messageId) {
+            changed = true;
+            continue;
+        }
+        if (msg.replyTo && msg.replyTo.id === messageId && !msg.replyTo.isDeleted) {
+            changed = true;
+            next.push({
+                ...msg,
+                replyTo: {
+                    ...msg.replyTo,
+                    textPreview: '',
+                    isDeleted: true,
+                },
+            });
+            continue;
+        }
+        next.push(msg);
+    }
+    return changed ? next : prev;
+}
+
+function applyReactionCounts(
+    prev: ChatMessageRecord[],
+    messageId: string,
+    reactions: Array<{ emoji: ChatReactionSummary['emoji']; count: number }>
+): ChatMessageRecord[] {
+    const idx = prev.findIndex((m) => m.id === messageId);
+    if (idx === -1) return prev;
+
+    const existing = prev[idx];
+    const nextReactions: ChatReactionSummary[] = reactions.map((r) => {
+        const prevEntry = existing.reactions?.find((e) => e.emoji === r.emoji);
+        return {
+            emoji: r.emoji,
+            count: r.count,
+            reactedByMe: prevEntry?.reactedByMe ?? false,
+        };
+    });
+
+    const next = [...prev];
+    next[idx] = { ...existing, reactions: nextReactions };
+    return next;
+}
 
 function buildWsUrl(matchId: string, sinceSeq: number): string {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -89,19 +218,6 @@ function mergeBallSorted(
     return next;
 }
 
-function mergeChatMessage(
-    prev: ChatMessageRecord[],
-    incoming: ChatMessageRecord
-): ChatMessageRecord[] {
-    if (prev.some((m) => m.id === incoming.id)) {
-        return prev;
-    }
-    const next = [...prev, incoming];
-    return next.length > MAX_CHAT_MESSAGES
-        ? next.slice(next.length - MAX_CHAT_MESSAGES)
-        : next;
-}
-
 export function useMatchStream(
     matchId: string,
     authToken: string | null
@@ -109,6 +225,8 @@ export function useMatchStream(
     const [scoreboard, setScoreboard] = useState<MatchScoreboard | null>(null);
     const [balls, setBalls] = useState<BallRecord[]>([]);
     const [chatMessages, setChatMessages] = useState<ChatMessageRecord[]>([]);
+    const [hasMoreChat, setHasMoreChat] = useState(false);
+    const [loadingOlderChat, setLoadingOlderChat] = useState(false);
     const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
     const [myPredictions, setMyPredictions] = useState<PredictionRecord[]>([]);
     const [summaries, setSummaries] = useState<InningsSummaryRecord[]>([]);
@@ -124,11 +242,24 @@ export function useMatchStream(
 
     const lastSeqRef = useRef(0);
     const activeCycleRef = useRef(0);
+    const lastChatIdRef = useRef<string | null>(null);
+    const oldestChatIdRef = useRef<string | null>(null);
+    const hasLoadedOlderChatRef = useRef(false);
+    const loadingOlderChatRef = useRef(false);
     const authTokenRef = useRef<string | null>(authToken);
     const pendingCommentaryRef = useRef<Map<number, string>>(new Map());
     const scoreboardSyncTimerRef = useRef<number | null>(null);
 
-    authTokenRef.current = authToken;
+    useEffect(() => {
+        authTokenRef.current = authToken;
+    }, [authToken]);
+
+    const advanceLastChatId = useCallback((id: string | null) => {
+        if (!id) return;
+        if (!lastChatIdRef.current || compareChatIds(id, lastChatIdRef.current) > 0) {
+            lastChatIdRef.current = id;
+        }
+    }, []);
 
     const refreshLeaderboard = useCallback(async () => {
         try {
@@ -143,6 +274,56 @@ export function useMatchStream(
         }
     }, [matchId]);
 
+    const refreshChatReactions = useCallback(async () => {
+        try {
+            const data = await apiRequest<ChatListResponse>(
+                `/api/matches/${encodeURIComponent(matchId)}/chat?limit=100`,
+                { token: authTokenRef.current }
+            );
+            const reactionMap = new Map(
+                data.messages.map((m) => [m.id, m.reactions ?? []])
+            );
+            setChatMessages((prev) =>
+                prev.map((m) =>
+                    reactionMap.has(m.id)
+                        ? { ...m, reactions: reactionMap.get(m.id) }
+                        : m
+                )
+            );
+        } catch {
+            // Ignore transient refresh failure
+        }
+    }, [matchId]);
+
+    const loadOlderChatMessages = useCallback(async () => {
+        const beforeId = oldestChatIdRef.current;
+        if (!beforeId || loadingOlderChatRef.current) return;
+
+        loadingOlderChatRef.current = true;
+        setLoadingOlderChat(true);
+        try {
+            const data = await apiRequest<ChatListResponse>(
+                `/api/matches/${encodeURIComponent(matchId)}/chat?limit=50&beforeId=${encodeURIComponent(beforeId)}`,
+                { token: authTokenRef.current }
+            );
+            hasLoadedOlderChatRef.current = true;
+            setHasMoreChat(Boolean(data.hasMore));
+            if (data.oldestId) {
+                oldestChatIdRef.current = data.oldestId;
+            }
+            if (data.messages.length > 0) {
+                setChatMessages((prev) =>
+                    mergeChatMessages(prev, data.messages, null)
+                );
+            }
+        } catch {
+            // Leave existing messages intact on transient failure
+        } finally {
+            loadingOlderChatRef.current = false;
+            setLoadingOlderChat(false);
+        }
+    }, [matchId]);
+
     const addLocalPrediction = useCallback((prediction: PredictionRecord) => {
         setMyPredictions((prev) => {
             if (prev.some((p) => p.id === prediction.id)) return prev;
@@ -152,20 +333,51 @@ export function useMatchStream(
         });
     }, []);
 
-    const appendLocalChatMessage = useCallback((message: ChatMessageRecord) => {
-        setChatMessages((prev) => mergeChatMessage(prev, message));
+    const appendLocalChatMessage = useCallback(
+        (message: ChatMessageRecord) => {
+            advanceLastChatId(message.id);
+            if (!oldestChatIdRef.current) {
+                oldestChatIdRef.current = message.id;
+            }
+            setChatMessages((prev) =>
+                mergeChatMessages(
+                    prev,
+                    [message],
+                    hasLoadedOlderChatRef.current ? null : MAX_CHAT_MESSAGES
+                )
+            );
+        },
+        [advanceLastChatId]
+    );
+
+    const removeLocalChatMessage = useCallback((messageId: string) => {
+        setChatMessages((prev) => applyChatDeleted(prev, messageId));
     }, []);
+
+    const updateChatMessageReactions = useCallback(
+        (messageId: string, reactions: ChatReactionSummary[]) => {
+            setChatMessages((prev) => {
+                const idx = prev.findIndex((m) => m.id === messageId);
+                if (idx === -1) return prev;
+                const next = [...prev];
+                next[idx] = { ...prev[idx], reactions };
+                return next;
+            });
+        },
+        []
+    );
 
     const retry = useCallback(() => {
         setReloadNonce((n) => n + 1);
     }, []);
 
-    // Re-hydrate user-specific predictions whenever login/logout occurs
+    // Re-hydrate user-specific predictions & reaction states whenever login/logout occurs
     useEffect(() => {
         if (!loading) {
             void refreshLeaderboard();
+            void refreshChatReactions();
         }
-    }, [authToken, loading, refreshLeaderboard]);
+    }, [authToken, loading, refreshLeaderboard, refreshChatReactions]);
 
     useEffect(() => {
         let disposed = false;
@@ -208,6 +420,63 @@ export function useMatchStream(
                     // Next live ball frame will also carry a fresh scoreboard
                 }
             }, delayMs);
+        }
+
+        async function catchUpChat() {
+            // Merge missed chat messages without overwriting loaded history or racing live WS frames
+            let cursor = lastChatIdRef.current;
+            const maxPages = 3;
+
+            try {
+                if (!cursor) {
+                    const res = await apiRequest<ChatListResponse>(
+                        `/api/matches/${encodeURIComponent(matchId)}/chat?limit=50`,
+                        { token: authTokenRef.current }
+                    );
+                    if (disposed) return;
+                    if (res.newestId) advanceLastChatId(res.newestId);
+                    if (res.oldestId && !oldestChatIdRef.current) {
+                        oldestChatIdRef.current = res.oldestId;
+                    }
+                    setHasMoreChat((prev) => prev || Boolean(res.hasMore));
+                    if (res.messages.length > 0) {
+                        setChatMessages((prev) =>
+                            mergeChatMessages(
+                                prev,
+                                res.messages,
+                                hasLoadedOlderChatRef.current ? null : MAX_CHAT_MESSAGES
+                            )
+                        );
+                    }
+                    return;
+                }
+
+                let afterCursor: string = cursor;
+                for (let page = 0; page < maxPages; page++) {
+                    if (disposed) return;
+                    const res: ChatListResponse = await apiRequest<ChatListResponse>(
+                        `/api/matches/${encodeURIComponent(matchId)}/chat?limit=100&afterId=${encodeURIComponent(afterCursor)}`,
+                        { token: authTokenRef.current }
+                    );
+                    if (disposed) return;
+                    if (res.messages.length > 0) {
+                        setChatMessages((prev) =>
+                            mergeChatMessages(
+                                prev,
+                                res.messages,
+                                hasLoadedOlderChatRef.current ? null : MAX_CHAT_MESSAGES
+                            )
+                        );
+                        if (res.newestId) {
+                            advanceLastChatId(res.newestId);
+                            afterCursor = res.newestId;
+                        }
+                    }
+                    if (!res.hasMore || !res.newestId) break;
+                }
+            } catch {
+                // Keep existing messages on transient error
+            }
         }
 
         function handleServerEvent(event: WsServerEvent, isReconnectSession: boolean) {
@@ -257,7 +526,6 @@ export function useMatchStream(
                         clearScoreboardSyncTimer();
                         setScoreboard(event.scoreboard);
                     } else {
-                        // Caught-up historical ball: debounce a single REST scoreboard sync
                         scheduleScoreboardRefresh(250);
                     }
                     break;
@@ -278,7 +546,29 @@ export function useMatchStream(
                 }
 
                 case 'chat': {
-                    setChatMessages((prev) => mergeChatMessage(prev, event.message));
+                    advanceLastChatId(event.message.id);
+                    if (!oldestChatIdRef.current) {
+                        oldestChatIdRef.current = event.message.id;
+                    }
+                    setChatMessages((prev) =>
+                        mergeChatMessages(
+                            prev,
+                            [event.message],
+                            hasLoadedOlderChatRef.current ? null : MAX_CHAT_MESSAGES
+                        )
+                    );
+                    break;
+                }
+
+                case 'chat_deleted': {
+                    setChatMessages((prev) => applyChatDeleted(prev, event.messageId));
+                    break;
+                }
+
+                case 'chat_reaction': {
+                    setChatMessages((prev) =>
+                        applyReactionCounts(prev, event.messageId, event.reactions)
+                    );
                     break;
                 }
 
@@ -296,7 +586,6 @@ export function useMatchStream(
                             receivedAt: Date.now(),
                         });
                     }
-                    // Refresh user's own scored prediction badges if signed in
                     if (authTokenRef.current) {
                         void refreshLeaderboard();
                     }
@@ -365,19 +654,11 @@ export function useMatchStream(
                 attempt = 0;
                 setReconnectAttempt(0);
                 setConnectionStatus('live');
+                // Close both HTTP->WS initial gap and disconnect gaps losslessly via afterId merge
+                void catchUpChat();
                 if (isReconnect) {
                     setCaughtUpCount(0);
-                    // Also refresh chat & leaderboard missed during disconnect
                     void refreshLeaderboard();
-                    void apiRequest<{ messages: ChatMessageRecord[] }>(
-                        `/api/matches/${encodeURIComponent(matchId)}/chat?limit=50`
-                    )
-                        .then((res) => {
-                            if (!disposed) {
-                                setChatMessages(res.messages);
-                            }
-                        })
-                        .catch(() => undefined);
                 }
                 hasConnectedOnce = true;
             };
@@ -447,6 +728,9 @@ export function useMatchStream(
         async function hydrateAndConnect() {
             setLoading(true);
             setError(null);
+            hasLoadedOlderChatRef.current = false;
+            lastChatIdRef.current = null;
+            oldestChatIdRef.current = null;
             setConnectionStatus(
                 typeof navigator !== 'undefined' && navigator.onLine === false
                     ? 'offline'
@@ -467,9 +751,9 @@ export function useMatchStream(
                         `/api/matches/${encodeURIComponent(matchId)}/leaderboard`,
                         { token: authTokenRef.current, signal: controller.signal }
                     ),
-                    apiRequest<{ messages: ChatMessageRecord[] }>(
+                    apiRequest<ChatListResponse>(
                         `/api/matches/${encodeURIComponent(matchId)}/chat?limit=50`,
-                        { signal: controller.signal }
+                        { token: authTokenRef.current, signal: controller.signal }
                     ),
                 ]);
 
@@ -483,17 +767,19 @@ export function useMatchStream(
 
                 lastSeqRef.current = initialSeq;
                 activeCycleRef.current = boardData.match.cycleNumber;
+                lastChatIdRef.current = chatData.newestId;
+                oldestChatIdRef.current = chatData.oldestId;
 
                 setScoreboard(boardData);
                 setBalls(ballsData.balls);
                 setLeaderboard(lbData.leaderboard);
                 setMyPredictions(lbData.myPredictions);
                 setChatMessages(chatData.messages);
+                setHasMoreChat(Boolean(chatData.hasMore));
                 setSummaries(boardData.inningsSummaries ?? []);
                 setLastSeq(initialSeq);
                 setLoading(false);
 
-                // Connect immediately with ?since=initialSeq so no ball is lost between HTTP and WS
                 connectWebSocket();
             } catch (err) {
                 if (disposed) return;
@@ -526,12 +812,14 @@ export function useMatchStream(
                 active.close();
             }
         };
-    }, [matchId, reloadNonce, refreshLeaderboard]);
+    }, [matchId, reloadNonce, refreshLeaderboard, advanceLastChatId]);
 
     return {
         scoreboard,
         balls,
         chatMessages,
+        hasMoreChat,
+        loadingOlderChat,
         leaderboard,
         myPredictions,
         summaries,
@@ -544,7 +832,10 @@ export function useMatchStream(
         error,
         retry,
         refreshLeaderboard,
+        loadOlderChatMessages,
         addLocalPrediction,
         appendLocalChatMessage,
+        removeLocalChatMessage,
+        updateChatMessageReactions,
     };
 }
